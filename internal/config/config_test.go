@@ -4,9 +4,11 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLoad(t *testing.T) {
+	setRunnerEnvironment(t)
 	t.Setenv("ASTERFLOW_CREDENTIAL_SECRET_KEY", "credential-fixture-key-at-least-32-bytes")
 	t.Setenv("ASTERFLOW_JWT_SECRET_KEY", "config-fixture-key-at-least-32-bytes")
 	t.Setenv("ASTERFLOW_AUTOSEED_ADMIN", "false")
@@ -60,6 +62,7 @@ func TestLoad(t *testing.T) {
 }
 
 func TestLoadDatabaseURL(t *testing.T) {
+	setRunnerEnvironment(t)
 	t.Setenv("ASTERFLOW_CREDENTIAL_SECRET_KEY", "credential-fixture-key-at-least-32-bytes")
 	t.Setenv("ASTERFLOW_JWT_SECRET_KEY", "config-fixture-key-at-least-32-bytes")
 	t.Setenv("ASTERFLOW_AUTOSEED_ADMIN", "false")
@@ -108,6 +111,7 @@ func TestLoadDatabaseURL(t *testing.T) {
 }
 
 func TestLoadAuthConfiguration(t *testing.T) {
+	setRunnerEnvironment(t)
 	t.Setenv("ASTERFLOW_CREDENTIAL_SECRET_KEY", "credential-fixture-key-at-least-32-bytes")
 	for _, tc := range []struct {
 		name, key, seed, email, password string
@@ -155,6 +159,7 @@ func TestLoadAuthConfiguration(t *testing.T) {
 }
 
 func TestLoadCredentialSecretKey(t *testing.T) {
+	setRunnerEnvironment(t)
 	t.Setenv("ASTERFLOW_HTTP_ADDR", ":18090")
 	t.Setenv("ASTERFLOW_DATABASE_URL", "host=unit dbname=unit")
 	t.Setenv("ASTERFLOW_JWT_SECRET_KEY", strings.Repeat("j", 32))
@@ -191,5 +196,46 @@ func TestLoadCredentialSecretKey(t *testing.T) {
 				t.Fatal("credential secret was not preserved")
 			}
 		})
+	}
+}
+
+func setRunnerEnvironment(t *testing.T) {
+	t.Helper()
+	t.Setenv("ASTERFLOW_SANDBOX_RUNNER_TOKEN", strings.Repeat("s", 32))
+	t.Setenv("ASTERFLOW_SANDBOX_RUNNER_URL", "")
+	t.Setenv("ASTERFLOW_SANDBOX_TIMEOUT", "")
+}
+
+func TestLoadSandboxRunner(t *testing.T) {
+	setRunnerEnvironment(t)
+	t.Setenv("ASTERFLOW_JWT_SECRET_KEY", strings.Repeat("j", 32))
+	t.Setenv("ASTERFLOW_CREDENTIAL_SECRET_KEY", strings.Repeat("c", 32))
+	t.Setenv("ASTERFLOW_DATABASE_URL", "host=unit dbname=unit")
+	t.Setenv("ASTERFLOW_HTTP_ADDR", ":18090")
+	t.Setenv("ASTERFLOW_AUTOSEED_ADMIN", "false")
+	t.Setenv("ASTERFLOW_REDIS_URL", "")
+	cfg, err := Load()
+	if err != nil || cfg.SandboxRunnerURL != "http://127.0.0.1:8081" || cfg.SandboxRunnerTimeout != time.Minute || cfg.SandboxRunnerToken != strings.Repeat("s", 32) {
+		t.Fatalf("runner defaults: %v", err)
+	}
+	t.Setenv("ASTERFLOW_SANDBOX_TIMEOUT", "45s")
+	t.Setenv("ASTERFLOW_SANDBOX_RUNNER_URL", "http://runner:8081")
+	cfg, err = Load()
+	if err != nil || cfg.SandboxRunnerTimeout != 75*time.Second || cfg.SandboxRunnerURL != "http://runner:8081" {
+		t.Fatalf("runner overrides: %v", err)
+	}
+	for _, value := range []string{"bad", "0s", "-1s", "9223372036854775807ns"} {
+		t.Setenv("ASTERFLOW_SANDBOX_TIMEOUT", value)
+		if cfg, err := Load(); err == nil || cfg != (Config{}) {
+			t.Fatalf("accepted invalid timeout %q", value)
+		}
+	}
+	t.Setenv("ASTERFLOW_SANDBOX_TIMEOUT", "")
+	for _, token := range []string{"", "short-fixture", strings.Repeat(" ", 32), strings.Repeat("x", 31) + " "} {
+		t.Setenv("ASTERFLOW_SANDBOX_RUNNER_TOKEN", token)
+		cfg, err := Load()
+		if err == nil || cfg != (Config{}) || (token != "" && strings.Contains(err.Error(), token)) {
+			t.Fatal("runner token validation or redaction failed")
+		}
 	}
 }

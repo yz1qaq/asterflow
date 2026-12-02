@@ -127,7 +127,7 @@ export async function createToolVersion(workspaceID: string, toolID: string, inp
   return parseVersion(data, toolID)
 }
 
-export async function testTool(workspaceID: string, toolID: string, input: string, signal: AbortSignal): Promise<ToolTestRun> {
+export async function testTool(workspaceID: string, toolID: string, input: string, signal: AbortSignal, source?: ToolSource): Promise<ToolTestRun> {
   try {
     JSON.parse(input)
   } catch {
@@ -136,7 +136,9 @@ export async function testTool(workspaceID: string, toolID: string, input: strin
   const request = scope(workspaceID, signal)
   // 校验语法后保留原始 JSON，避免重新序列化改变大整数。
   const { data } = await api.post<unknown>(`${toolPath(toolID)}/test`, `{"input":${input}}`, {
-    ...request, headers: { ...request.headers, 'Content-Type': 'application/json' }, timeout: 45_000,
+    ...request, headers: { ...request.headers, 'Content-Type': 'application/json' },
+    // 代码执行由 Runner 的可配置超时控制，离开工具时仍可通过 signal 取消。
+    timeout: source === 'code_execution' ? 0 : 45_000,
   })
   const row = data as (Partial<ToolTestRun> & { tool_id?: string }) | null
   if (!row || row.tool_id !== toolID || typeof row.id !== 'string' || !row.id ||

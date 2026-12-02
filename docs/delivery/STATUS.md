@@ -1,18 +1,19 @@
 # 项目交付状态
 
-G04 提示词治理由 [PR #15](https://github.com/yz1qaq/asterflow/pull/15) 合并，G05 Agent 与会话由 [PR #16](https://github.com/yz1qaq/asterflow/pull/16) 合并。G06 初版聊天由 [PR #17](https://github.com/yz1qaq/asterflow/pull/17) 合并，后续补充能力由 [PR #18](https://github.com/yz1qaq/asterflow/pull/18) 合并。G07 业务工具闭环通过本地行为验收。最新接续点见[跨 AI 交接](../handoff/STATE.md)。
+G04 提示词治理由 [PR #15](https://github.com/yz1qaq/asterflow/pull/15) 合并，G05 Agent 与会话由 [PR #16](https://github.com/yz1qaq/asterflow/pull/16) 合并。G06 初版聊天由 [PR #17](https://github.com/yz1qaq/asterflow/pull/17) 合并，后续补充能力由 [PR #18](https://github.com/yz1qaq/asterflow/pull/18) 合并。G07 业务工具闭环由 [PR #19](https://github.com/yz1qaq/asterflow/pull/19) 合并，Squash 为 `a195f3d`。最新接续点见[跨 AI 交接](../handoff/STATE.md)。
 
 | 项目 | 当前事实 |
 | --- | --- |
-| 本地 | `feat/ENG-016-018-tools`，基于 `58fee9b`，G07 改动在工作区 |
-| 已合并 | 设计 PR #3、基础工程 PR #4/#6/#8、G01 PR #10、G02 PR #12、G03 PR #14、G04 PR #15、G05 PR #16、G06 初版 PR #17 与补充 PR #18 |
+| 本地 | `feat/ENG-019-sandbox`，基于 G07 合并提交 `a195f3d` |
+| 已合并 | 设计 PR #3、基础工程 PR #4/#6/#8、G01 PR #10、G02 PR #12、G03 PR #14、G04 PR #15、G05 PR #16、G06 初版 PR #17 与补充 PR #18、G07 PR #19 |
 | G03 最终验证 | head 40e1cd8 的 Documentation、Go、Web CI 与独立 AI 复审通过；Squash 结果与该 head 的树相同 |
 | 数据库 | 2026-11-24 只读实查开发库为 version=11、dirty=false |
 | G05 交付 | Agent 版本/环境/快照/管理页、会话/消息/工具历史、归属与租约均完成；PR #16 已合并 |
 | G04 历史范围 | 版本/环境指针/发布/回滚/操作记录、diff、实验与灰度（含多变体）、事件时间线、Redis 跨进程失效均已完成；隔离 PG+Redis、双进程与桌面验收通过 |
 | G06 交付 | 统一 Eino ADK、Gateway 主备、续租、多轮与首轮模板、SSE / Go 同步聚合和桌面联调已完成本地验收。见 [G06 验收](G06-VERIFICATION.md) |
 | G07 验收 | 双 Go 模块隔离 PostgreSQL race、前端构建和桌面双工具流程通过。见 [G07 验收](G07-VERIFICATION.md) |
-| 下一步 | [G07 PR #19](https://github.com/yz1qaq/asterflow/pull/19) 的 Documentation、Go、Web 通过。固定提交 `7c35422` 的复审发现两项 P2。修复提交 `8ea9b6a` 的远程 CI 通过，Eino 零值复审通过。端点重复字段与试跑错误修复已写入正式工作区，隔离 PostgreSQL/Redis 的 make check 和桌面 Chrome 通过。待负责人提交、推送和新提交复审。见[下一步](../handoff/NEXT.md) |
+| G08 本地验收 | 独立 Runner、真实 Docker 执行与归属回收、代码工具试跑及发布、Agent 调用与刷新回读通过。待 PR、远程 CI 与合并。见 [G08 验收](G08-VERIFICATION.md) |
+| 下一步 | G09 外部工具协议，按 ENG-020 MCP 和 ENG-021 A2A 顺序推进 |
 | 已知非阻断项 | 共享框架 chunk 约 562.6 kB；G01 用户列表同时间稳定排序建议保留 |
 
 [路线图](ROADMAP.md) · [G03 验收记录](G03-VERIFICATION.md) · [G04 开发任务](../tasks/G04-prompt-governance.md) · [G04 验收记录](G04-VERIFICATION.md)。

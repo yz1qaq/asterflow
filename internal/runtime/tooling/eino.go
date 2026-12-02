@@ -40,9 +40,9 @@ func (r *Registry) BuildInvokable(target *tool.ExecutionConfig) (einotool.Invoka
 
 	// 提供模型选择工具和生成参数时需要的描述。
 	info := &schema.ToolInfo{Name: target.Tool.Name, Desc: target.Tool.Description}
-	if len(target.Config.Schema) > 0 {
+	if len(built.InputSchema) > 0 {
 		// 保留 definitions 等原始关键字，使 Schema 内的引用仍可解析。
-		params := &jsonschema.Schema{Extras: maps.Clone(target.Config.Schema)}
+		params := &jsonschema.Schema{Extras: maps.Clone(built.InputSchema)}
 		info.ParamsOneOf = schema.NewParamsOneOfByJSONSchema(params)
 	}
 

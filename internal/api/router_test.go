@@ -10,12 +10,14 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/yz1qaq/asterflow/internal/domain"
 	"github.com/yz1qaq/asterflow/internal/platform/iam"
+	"github.com/yz1qaq/asterflow/internal/runtime/sandbox"
 	"io"
 	"mime"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -62,6 +64,39 @@ func TestNewRouter(t *testing.T) {
 }
 
 func TestReadiness(t *testing.T) {
+	t.Run("includes_runner", func(t *testing.T) {
+		var requests atomic.Int32
+		var status atomic.Int32
+		status.Store(http.StatusOK)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			if r.Method != http.MethodGet || r.URL.Path != "/readyz" {
+				t.Errorf("unexpected probe: %s %s", r.Method, r.URL.Path)
+			}
+			w.WriteHeader(int(status.Load()))
+		}))
+		defer server.Close()
+
+		client, err := sandbox.NewClient(server.URL, "fixture-token")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ready := func(context.Context) error { return nil }
+		handler := NewRouter(ReadinessChecks{ready, ready, client.Check}, nil, nil, nil)
+		check := func(path string, wantStatus int, wantBody string, wantRequests int32) {
+			t.Helper()
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+			assertPlainResponse(t, rec, wantStatus, wantBody)
+			if got := requests.Load(); got != wantRequests {
+				t.Fatalf("runner probes: got %d, want %d", got, wantRequests)
+			}
+		}
+		check("/healthz", http.StatusOK, "ok", 0)
+		check("/readyz", http.StatusOK, "ok", 1)
+		status.Store(http.StatusServiceUnavailable)
+		check("/readyz", http.StatusServiceUnavailable, "not ready", 2)
+	})
 	t.Run("missing_checker", func(t *testing.T) {
 		recorder := httptest.NewRecorder()
 		NewRouter(nil, nil, nil, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/readyz", nil))

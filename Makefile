@@ -2,7 +2,7 @@ ASTERFLOW_GO := env -u GOROOT GOTOOLCHAIN=go1.26.6 go
 ENV_FILE := .env
 ENV_SOURCE := set -a; . ./$(ENV_FILE); set +a
 
-.PHONY: require-env docs-check deps-check test vet build run up check
+.PHONY: require-env docs-check deps-check test vet build run up sandbox-runner check
 
 require-env:
 	@test -f $(ENV_FILE) || { echo "missing $(ENV_FILE); copy .env.example and fill the required values"; exit 1; }
@@ -26,6 +26,11 @@ build:
 	mkdir -p bin
 	$(ASTERFLOW_GO) build -mod=readonly -o bin/asterflow ./cmd/server
 	$(ASTERFLOW_GO) build -mod=readonly -o bin/asterflow-migrate ./cmd/migrate
+
+sandbox-runner: require-env
+	mkdir -p bin
+	$(ASTERFLOW_GO) build -mod=readonly -o bin/asterflow-sandbox-runner ./cmd/sandbox-runner
+	@$(ENV_SOURCE); exec ./bin/asterflow-sandbox-runner
 
 run: require-env
 	@$(ENV_SOURCE); $(ASTERFLOW_GO) run ./cmd/server

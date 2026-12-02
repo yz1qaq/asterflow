@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -288,8 +289,8 @@ func TestMainProcess(t *testing.T) {
 	})
 
 	t.Run("occupied_port_exit_one", func(t *testing.T) {
-		if os.Getenv("ASTERFLOW_TEST_DATABASE_URL") == "" {
-			t.Skip("set ASTERFLOW_TEST_DATABASE_URL for real PostgreSQL process verification")
+		if os.Getenv("ASTERFLOW_TEST_DATABASE_URL") == "" || os.Getenv("ASTERFLOW_TEST_REDIS_URL") == "" {
+			t.Skip("set ASTERFLOW_TEST_DATABASE_URL and ASTERFLOW_TEST_REDIS_URL for process verification")
 		}
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
@@ -299,14 +300,14 @@ func TestMainProcess(t *testing.T) {
 		assertStartupExitOne(t, binary, listener.Addr().String(), "listen HTTP")
 	})
 	t.Run("sigint_health_and_exit_zero", func(t *testing.T) {
-		if os.Getenv("ASTERFLOW_TEST_DATABASE_URL") == "" {
-			t.Skip("set ASTERFLOW_TEST_DATABASE_URL for real PostgreSQL process verification")
+		if os.Getenv("ASTERFLOW_TEST_DATABASE_URL") == "" || os.Getenv("ASTERFLOW_TEST_REDIS_URL") == "" {
+			t.Skip("set ASTERFLOW_TEST_DATABASE_URL and ASTERFLOW_TEST_REDIS_URL for process verification")
 		}
 		assertSignalShutdown(t, binary, os.Interrupt)
 	})
 	t.Run("sigterm_health_and_exit_zero", func(t *testing.T) {
-		if os.Getenv("ASTERFLOW_TEST_DATABASE_URL") == "" {
-			t.Skip("set ASTERFLOW_TEST_DATABASE_URL for real PostgreSQL process verification")
+		if os.Getenv("ASTERFLOW_TEST_DATABASE_URL") == "" || os.Getenv("ASTERFLOW_TEST_REDIS_URL") == "" {
+			t.Skip("set ASTERFLOW_TEST_DATABASE_URL and ASTERFLOW_TEST_REDIS_URL for process verification")
 		}
 		assertSignalShutdown(t, binary, syscall.SIGTERM)
 	})
@@ -318,19 +319,23 @@ func processEnvironment(addr string) []string {
 		if strings.HasPrefix(value, "ASTERFLOW_HTTP_ADDR=") ||
 			strings.HasPrefix(value, "GIN_MODE=") ||
 			strings.HasPrefix(value, "ASTERFLOW_DATABASE_URL=") ||
+			strings.HasPrefix(value, "ASTERFLOW_REDIS_URL=") ||
 			strings.HasPrefix(value, "ASTERFLOW_JWT_SECRET_KEY=") ||
 			strings.HasPrefix(value, "ASTERFLOW_CREDENTIAL_SECRET_KEY=") ||
+			strings.HasPrefix(value, "ASTERFLOW_SANDBOX_") ||
 			strings.HasPrefix(value, "ASTERFLOW_AUTOSEED_") {
 			continue
 		}
 		env = append(env, value)
 	}
-	// Subprocesses may only use the explicitly selected test database.
+	// 子进程只使用显式指定的测试 PostgreSQL 和 Redis。
 	databaseURL := os.Getenv("ASTERFLOW_TEST_DATABASE_URL")
 	return append(env, "ASTERFLOW_HTTP_ADDR="+addr, "GIN_MODE=test",
 		"ASTERFLOW_DATABASE_URL="+databaseURL,
+		"ASTERFLOW_REDIS_URL="+os.Getenv("ASTERFLOW_TEST_REDIS_URL"),
 		"ASTERFLOW_JWT_SECRET_KEY=process-fixture-key-at-least-32-bytes",
 		"ASTERFLOW_CREDENTIAL_SECRET_KEY=process-credential-fixture-at-least-32-bytes",
+		"ASTERFLOW_SANDBOX_RUNNER_TOKEN="+strings.Repeat("s", 32),
 		"ASTERFLOW_AUTOSEED_ADMIN=false")
 }
 
@@ -363,7 +368,16 @@ func assertSignalShutdown(t *testing.T, binary string, signal os.Signal) {
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	var output bytes.Buffer
 	command := exec.CommandContext(ctx, binary)
-	command.Env = processEnvironment(addr)
+	// Runner 就绪用回环 HTTP 夹具，进程测试无需依赖开发者的 Runner。
+	runner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/readyz" {
+			http.NotFound(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer runner.Close()
+	command.Env = append(processEnvironment(addr), "ASTERFLOW_SANDBOX_RUNNER_URL="+runner.URL)
 	command.Stdout = &output
 	command.Stderr = &output
 	if err := command.Start(); err != nil {
@@ -411,7 +425,7 @@ func assertSignalShutdown(t *testing.T, binary string, signal os.Signal) {
 	}
 	resp, err := client.Get("http://" + addr + "/readyz")
 	if err != nil {
-		t.Fatalf("real PostgreSQL readiness failed: %v", err)
+		t.Fatalf("process readiness failed: %v", err)
 	}
 	body, readErr := io.ReadAll(resp.Body)
 	resp.Body.Close()

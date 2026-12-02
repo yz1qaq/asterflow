@@ -2,11 +2,13 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"net"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -20,6 +22,10 @@ type Config struct {
 	AutoseedAdminPassword string
 	CredentialSecretKey   string
 	ToolAllowedHosts      string
+
+	SandboxRunnerURL     string
+	SandboxRunnerToken   string
+	SandboxRunnerTimeout time.Duration
 }
 
 func Load() (Config, error) {
@@ -100,6 +106,29 @@ func Load() (Config, error) {
 		)
 	}
 
+	runnerURL := os.Getenv("ASTERFLOW_SANDBOX_RUNNER_URL")
+	if runnerURL == "" {
+		runnerURL = "http://127.0.0.1:8081"
+	}
+
+	runnerToken := os.Getenv("ASTERFLOW_SANDBOX_RUNNER_TOKEN")
+	if len(runnerToken) < 32 || strings.IndexFunc(runnerToken, unicode.IsSpace) >= 0 {
+		return Config{}, fmt.Errorf(
+			"ASTERFLOW_SANDBOX_RUNNER_TOKEN must contain at least 32 bytes and no whitespace",
+		)
+	}
+
+	// Runner 限制脚本执行时间，平台额外等待容器清理和结果传输。
+	const runnerGrace = 30 * time.Second
+	executionTimeout := 30 * time.Second
+	if raw := os.Getenv("ASTERFLOW_SANDBOX_TIMEOUT"); raw != "" {
+		executionTimeout, err = time.ParseDuration(raw)
+		if err != nil || executionTimeout <= 0 ||
+			executionTimeout > time.Duration(math.MaxInt64)-runnerGrace {
+			return Config{}, fmt.Errorf("invalid ASTERFLOW_SANDBOX_TIMEOUT")
+		}
+	}
+
 	return Config{
 		HTTPAddr:              addr,
 		DatabaseURL:           databaseURL,
@@ -110,5 +139,8 @@ func Load() (Config, error) {
 		AutoseedAdminPassword: adminPassword,
 		RedisURL:              redisURL,
 		ToolAllowedHosts:      os.Getenv("ASTERFLOW_TOOL_ALLOWED_HOSTS"),
+		SandboxRunnerURL:      runnerURL,
+		SandboxRunnerToken:    runnerToken,
+		SandboxRunnerTimeout:  executionTimeout + runnerGrace,
 	}, nil
 }
