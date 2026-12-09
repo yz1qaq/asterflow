@@ -1,6 +1,6 @@
 # AsterFlow 课程 · 21 A2A 物流协作
 
-本目录是第 21 课的起点。在仓库根目录运行本课命令。用 `make study` 打开课程，切换分支后页面仍可阅读。
+本目录是第 21 课的完成代码。在仓库根目录运行本课命令。用 `make study` 打开课程，切换分支后页面仍可阅读。
 
 ```sh
 git switch course/21
@@ -8,7 +8,7 @@ git diff lesson-21-start..course/21
 git switch codex/asterflow-final
 ```
 
-课程源码按 Apache-2.0 移植自 [Q1mi/kbot 的 21-start 快照](https://github.com/Q1mi/kbot/tree/cf131ab365dc559c72514b497f7c39f7cb065207/kbot-course)，调整了仓库根目录、Go 模块和学习入口。下面是快照配套的原课说明。
+课程源码按 Apache-2.0 移植自 [Q1mi/kbot 的 21-end 快照](https://github.com/Q1mi/kbot/tree/065509990b4f33bdaa2d5e590e7573fd0cd344f0/kbot-course)，调整了仓库根目录、Go 模块和学习入口。下面是快照配套的原课说明。
 
 # kbot-course
 
