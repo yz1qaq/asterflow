@@ -1,14 +1,14 @@
-# AsterFlow 课程 · 18 运行时护栏
+# AsterFlow 课程 · 19 追踪与审计
 
-本目录是第 18 课的完成代码。在仓库根目录运行本课命令。用 `make study` 打开课程，切换分支后页面仍可阅读。
+本目录是第 19 课的起点。在仓库根目录运行本课命令。用 `make study` 打开课程，切换分支后页面仍可阅读。
 
 ```sh
-git switch course/18
-git diff lesson-18-start..course/18
+git switch course/19
+git diff lesson-19-start..course/19
 git switch codex/asterflow-final
 ```
 
-课程源码按 Apache-2.0 移植自 [Q1mi/kbot 的 18-end 快照](https://github.com/Q1mi/kbot/tree/69ac0154db1ebc217c4e258a9c787772996d8759/kbot-course)，调整了仓库根目录、Go 模块和学习入口。下面是快照配套的原课说明。
+课程源码按 Apache-2.0 移植自 [Q1mi/kbot 的 19-start 快照](https://github.com/Q1mi/kbot/tree/4b074e8ae8015e7ae5fadbca28674dfe2c10ccec/kbot-course)，调整了仓库根目录、Go 模块和学习入口。下面是快照配套的原课说明。
 
 # kbot-course
 
