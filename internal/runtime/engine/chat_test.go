@@ -15,6 +15,7 @@ import (
 	"github.com/yz1qaq/asterflow/internal/config"
 	"github.com/yz1qaq/asterflow/internal/domain"
 	"github.com/yz1qaq/asterflow/internal/platform/approval"
+	"github.com/yz1qaq/asterflow/internal/platform/audit"
 	"github.com/yz1qaq/asterflow/internal/platform/modelconfig"
 	"github.com/yz1qaq/asterflow/internal/platform/prompt"
 	platformskill "github.com/yz1qaq/asterflow/internal/platform/skill"
@@ -248,6 +249,7 @@ func TestChatStreamRunsPinnedRESTToolEndToEnd(t *testing.T) {
 }
 
 func TestSensitiveToolPausesThroughEinoStatefulInterrupt(t *testing.T) {
+	recorder := traceRecorder(t)
 	var toolCalls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		toolCalls.Add(1)
@@ -314,6 +316,23 @@ func TestSensitiveToolPausesThroughEinoStatefulInterrupt(t *testing.T) {
 	}
 	if toolCalls.Load() != 1 || resumedAnswer != "退款已提交" {
 		t.Fatalf("toolCalls=%d answer=%q", toolCalls.Load(), resumedAnswer)
+	}
+	rootIDs := map[string]bool{}
+	resumedRoots := 0
+	for _, span := range recorder.Ended() {
+		attrs := spanAttrs(span)
+		if attrs["langfuse.session.id"].AsString() != "c1" {
+			t.Fatalf("missing session on %s", span.Name())
+		}
+		if span.Name() == "agent.run" {
+			rootIDs[span.SpanContext().TraceID().String()] = true
+			if attrs["kbot.run.resumed"].AsBool() {
+				resumedRoots++
+			}
+		}
+	}
+	if len(rootIDs) != 2 || resumedRoots != 1 {
+		t.Fatal("approval resume should start a new trace in the original session")
 	}
 }
 
@@ -491,6 +510,30 @@ func TestRuntimeGuardBlocksInjectionBeforeModelCall(t *testing.T) {
 	}
 	if status != "blocked" || chatModel.calls != 0 {
 		t.Fatalf("status=%q modelCalls=%d", status, chatModel.calls)
+	}
+}
+
+func TestCompletedRunAppendsAuditChainEvent(t *testing.T) {
+	controlPlane := &fakePlatform{
+		conversation: &domain.Conversation{ID: "c1", WorkspaceID: "ws-1", AgentVersionID: "v1"},
+		snapshots:    map[string]*AgentSnapshot{"v1": {ID: "v1", WorkspaceID: "ws-1", SystemPrompt: "help"}},
+	}
+	ledger := audit.NewLedger()
+	runtime := New(controlPlane, replyChatModel{}).WithAudit(ledger)
+	if err := runtime.ChatStream(t.Context(), ChatRequest{
+		ConversationID: "c1", WorkspaceID: "ws-1", UserID: "user-1", Message: "hello",
+	}, func(Event) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	events, err := ledger.List(t.Context(), "ws-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || events[0].Action != "agent.run.completed" || events[0].ActorID != "user-1" {
+		t.Fatalf("audit events = %#v", events)
+	}
+	if err := ledger.Verify(t.Context(), "ws-1"); err != nil {
+		t.Fatal(err)
 	}
 }
 
