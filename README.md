@@ -1,6 +1,6 @@
 # AsterFlow 课程 · 02 库存调拨与幂等
 
-本目录是第 02 课的起点。在仓库根目录运行本课命令。用 `make study` 打开课程，切换分支后页面仍可阅读。
+本目录是第 02 课的完成代码。在仓库根目录运行本课命令。用 `make study` 打开课程，切换分支后页面仍可阅读。
 
 ```sh
 git switch course/02
@@ -8,7 +8,7 @@ git diff lesson-02-start..course/02
 git switch codex/asterflow-final
 ```
 
-课程源码按 Apache-2.0 移植自 [Q1mi/kbot 的 02-start 快照](https://github.com/Q1mi/kbot/tree/b210d719ad41871a0086be697b51d8be027fb44a/kbot-course)，调整了仓库根目录、Go 模块和学习入口。下面是快照配套的原课说明。
+课程源码按 Apache-2.0 移植自 [Q1mi/kbot 的 02-end 快照](https://github.com/Q1mi/kbot/tree/1a6623a8140ba5fd84d116899b1520bf184b7620/kbot-course)，调整了仓库根目录、Go 模块和学习入口。下面是快照配套的原课说明。
 
 # kbot-course
 
