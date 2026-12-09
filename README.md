@@ -1,6 +1,6 @@
 # AsterFlow 课程 · 22 飞书消息接入
 
-本目录是第 22 课的起点。在仓库根目录运行本课命令。用 `make study` 打开课程，切换分支后页面仍可阅读。
+本目录是第 22 课的完成代码。在仓库根目录运行本课命令。用 `make study` 打开课程，切换分支后页面仍可阅读。
 
 ```sh
 git switch course/22
@@ -8,7 +8,7 @@ git diff lesson-22-start..course/22
 git switch codex/asterflow-final
 ```
 
-课程源码按 Apache-2.0 移植自 [Q1mi/kbot 的 22-start 快照](https://github.com/Q1mi/kbot/tree/9c798ee3a909d046ebeb5f6c18f9c8534675e8f2/kbot-course)，调整了仓库根目录、Go 模块和学习入口。下面是快照配套的原课说明。
+课程源码按 Apache-2.0 移植自 [Q1mi/kbot 的 22-end 快照](https://github.com/Q1mi/kbot/tree/ba4a813f8d9bec05c43877b1d4d3b14b7f43f8a3/kbot-course)，调整了仓库根目录、Go 模块和学习入口。下面是快照配套的原课说明。
 
 # kbot-course
 
