@@ -12,6 +12,7 @@ import (
 	"github.com/yz1qaq/asterflow/internal/api"
 	"github.com/yz1qaq/asterflow/internal/config"
 	"github.com/yz1qaq/asterflow/internal/platform/iam"
+	"github.com/yz1qaq/asterflow/internal/runtime/llm"
 )
 
 func main() {
@@ -20,6 +21,9 @@ func main() {
 		log.Fatal(err)
 	}
 	iamService := iam.New(iam.NewMemoryStore(), cfg.JWTSecret, cfg.JWTIssuer)
+	if _, err := llm.NewGateway(cfg); err != nil {
+		log.Fatalf("create LLM gateway: %v", err)
+	}
 
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,

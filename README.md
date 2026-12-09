@@ -1,6 +1,6 @@
 # AsterFlow 课程 · 05 模型网关
 
-本目录是第 05 课的起点。在仓库根目录运行本课命令。用 `make study` 打开课程，切换分支后页面仍可阅读。
+本目录是第 05 课的完成代码。在仓库根目录运行本课命令。用 `make study` 打开课程，切换分支后页面仍可阅读。
 
 ```sh
 git switch course/05
@@ -8,7 +8,7 @@ git diff lesson-05-start..course/05
 git switch codex/asterflow-final
 ```
 
-课程源码按 Apache-2.0 移植自 [Q1mi/kbot 的 05-start 快照](https://github.com/Q1mi/kbot/tree/f6660fa24d83042d4cf373a602264944888e379e/kbot-course)，调整了仓库根目录、Go 模块和学习入口。下面是快照配套的原课说明。
+课程源码按 Apache-2.0 移植自 [Q1mi/kbot 的 05-end 快照](https://github.com/Q1mi/kbot/tree/2d97b698025d5c5d0af73afb45a9289f0bba5134/kbot-course)，调整了仓库根目录、Go 模块和学习入口。下面是快照配套的原课说明。
 
 # kbot-course
 
