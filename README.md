@@ -1,14 +1,14 @@
-# AsterFlow 课程 · 09 ReAct 工具循环
+# AsterFlow 课程 · 10 知识摄取
 
-本目录是第 09 课的完成代码。在仓库根目录运行本课命令。用 `make study` 打开课程，切换分支后页面仍可阅读。
+本目录是第 10 课的起点。在仓库根目录运行本课命令。用 `make study` 打开课程，切换分支后页面仍可阅读。
 
 ```sh
-git switch course/09
-git diff lesson-09-start..course/09
+git switch course/10
+git diff lesson-10-start..course/10
 git switch codex/asterflow-final
 ```
 
-课程源码按 Apache-2.0 移植自 [Q1mi/kbot 的 09-end 快照](https://github.com/Q1mi/kbot/tree/f7db70057a3eec41ca6b87973322f7ddf7cca47c/kbot-course)，调整了仓库根目录、Go 模块和学习入口。下面是快照配套的原课说明。
+课程源码按 Apache-2.0 移植自 [Q1mi/kbot 的 10-start 快照](https://github.com/Q1mi/kbot/tree/e9c68ce633e5d00d9e45af5b43f238cad8500fb9/kbot-course)，调整了仓库根目录、Go 模块和学习入口。下面是快照配套的原课说明。
 
 # kbot-course
 
