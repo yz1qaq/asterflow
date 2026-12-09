@@ -14,6 +14,7 @@ import (
 	"github.com/yz1qaq/asterflow/internal/domain"
 	"github.com/yz1qaq/asterflow/internal/platform"
 	"github.com/yz1qaq/asterflow/internal/platform/iam"
+	platformtool "github.com/yz1qaq/asterflow/internal/platform/tool"
 	"github.com/yz1qaq/asterflow/internal/runtime/engine"
 	"github.com/yz1qaq/asterflow/internal/runtime/llm"
 )
@@ -32,10 +33,11 @@ func main() {
 	controlPlane.PutSnapshot(&engine.AgentSnapshot{ID: "demo-v1", AgentID: "demo", SystemPrompt: "你是 kbot 课堂助手。", MaxSteps: 4})
 	controlPlane.PutConversation(&domain.Conversation{ID: "demo-conversation", AgentID: "demo", AgentVersionID: "demo-v1"})
 	runtime := engine.New(controlPlane, gateway)
+	toolRegistry := platformtool.NewRegistry()
 
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           api.NewRouter(iamService, runtime),
+		Handler:           api.NewRouterWithControlPlane(iamService, runtime, api.ControlPlane{Tools: toolRegistry}),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
