@@ -1,6 +1,6 @@
 # AsterFlow 课程 · 03 业务工具的 HTTP 契约
 
-本目录是第 03 课的起点。在仓库根目录运行本课命令。用 `make study` 打开课程，切换分支后页面仍可阅读。
+本目录是第 03 课的完成代码。在仓库根目录运行本课命令。用 `make study` 打开课程，切换分支后页面仍可阅读。
 
 ```sh
 git switch course/03
@@ -8,7 +8,7 @@ git diff lesson-03-start..course/03
 git switch codex/asterflow-final
 ```
 
-课程源码按 Apache-2.0 移植自 [Q1mi/kbot 的 03-start 快照](https://github.com/Q1mi/kbot/tree/27706407831278d046343497aba44a4d94928d3a/kbot-course)，调整了仓库根目录、Go 模块和学习入口。下面是快照配套的原课说明。
+课程源码按 Apache-2.0 移植自 [Q1mi/kbot 的 03-end 快照](https://github.com/Q1mi/kbot/tree/b2bd056fed0dae5827c9786c372aff2a2a2bd8f1/kbot-course)，调整了仓库根目录、Go 模块和学习入口。下面是快照配套的原课说明。
 
 # kbot-course
 
