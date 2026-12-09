@@ -1,20 +1,31 @@
-# AsterFlow 课程 · 04 身份与工作空间
+# AsterFlow 课程 · 05 模型网关
 
-本目录是第 04 课的完成代码。在仓库根目录运行本课命令。用 `make study` 打开课程，切换分支后页面仍可阅读。
+本目录是第 05 课的起点。在仓库根目录运行本课命令。用 `make study` 打开课程，切换分支后页面仍可阅读。
 
 ```sh
-git switch course/04
-git diff lesson-04-start..course/04
+git switch course/05
+git diff lesson-05-start..course/05
 git switch codex/asterflow-final
 ```
 
-课程源码按 Apache-2.0 移植自 [Q1mi/kbot 的 04-end 快照](https://github.com/Q1mi/kbot/tree/561b4811746c4407231e51bae4d0e9cef4102c41/kbot-course)，调整了仓库根目录、Go 模块和学习入口。下面是快照配套的原课说明。
+课程源码按 Apache-2.0 移植自 [Q1mi/kbot 的 05-start 快照](https://github.com/Q1mi/kbot/tree/f6660fa24d83042d4cf373a602264944888e379e/kbot-course)，调整了仓库根目录、Go 模块和学习入口。下面是快照配套的原课说明。
 
 # kbot-course
 
 ## 课程资料
 
 - [课程地图](docs/course-map.md)
+
+## 豆包模型准备
+
+从第 05 课开始，课堂运行链路直接连接火山方舟豆包模型。运行前在当前终端配置：
+
+```bash
+export ARK_API_KEY="你的方舟 API Key"
+export KBOT_LLM_MODEL="doubao-seed-2-0-lite-260215"
+```
+
+`KBOT_LLM_BASE_URL` 默认使用 `https://ark.cn-beijing.volces.com/api/v3`。密钥只通过环境变量注入。
 
 本仓库保存《Go 企业级 AI Agent 平台实战》的逐课代码。
 
