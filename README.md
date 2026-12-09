@@ -1,6 +1,6 @@
 # AsterFlow 课程 · 13 技能与授权
 
-本目录是第 13 课的起点。在仓库根目录运行本课命令。用 `make study` 打开课程，切换分支后页面仍可阅读。
+本目录是第 13 课的完成代码。在仓库根目录运行本课命令。用 `make study` 打开课程，切换分支后页面仍可阅读。
 
 ```sh
 git switch course/13
@@ -8,7 +8,7 @@ git diff lesson-13-start..course/13
 git switch codex/asterflow-final
 ```
 
-课程源码按 Apache-2.0 移植自 [Q1mi/kbot 的 13-start 快照](https://github.com/Q1mi/kbot/tree/85aec749692f46f307e02f13d2b1ec5d120c697f/kbot-course)，调整了仓库根目录、Go 模块和学习入口。下面是快照配套的原课说明。
+课程源码按 Apache-2.0 移植自 [Q1mi/kbot 的 13-end 快照](https://github.com/Q1mi/kbot/tree/5abb3947149a33ea8234e96c6c8f4221a3ee3164/kbot-course)，调整了仓库根目录、Go 模块和学习入口。下面是快照配套的原课说明。
 
 # kbot-course
 
