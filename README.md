@@ -1,33 +1,20 @@
-# AsterFlow 课程 · 22 飞书消息接入
+# AsterFlow 课程 · 23 容器交付
 
-本目录是第 22 课的完成代码。在仓库根目录运行本课命令。用 `make study` 打开课程，切换分支后页面仍可阅读。
+本目录是第 23 课的起点。在仓库根目录运行本课命令。用 `make study` 打开课程，切换分支后页面仍可阅读。
 
 ```sh
-git switch course/22
-git diff lesson-22-start..course/22
+git switch course/23
+git diff lesson-23-start..course/23
 git switch codex/asterflow-final
 ```
 
-课程源码按 Apache-2.0 移植自 [Q1mi/kbot 的 22-end 快照](https://github.com/Q1mi/kbot/tree/ba4a813f8d9bec05c43877b1d4d3b14b7f43f8a3/kbot-course)，调整了仓库根目录、Go 模块和学习入口。下面是快照配套的原课说明。
+课程源码按 Apache-2.0 移植自 [Q1mi/kbot 的 23-start 快照](https://github.com/Q1mi/kbot/tree/cc3c9782fc9ef0e3043731d86bedecae7663a017/kbot-course)，调整了仓库根目录、Go 模块和学习入口。下面是快照配套的原课说明。
 
 # kbot-course
 
 ## 课程资料
 
 - [课程地图](docs/course-map.md)
-- [第 21 课：A2A 协议与物流示例](docs/lesson-21-a2a-logistics.md) · [运行说明](examples/lesson21/README.md)
-- [第 22 课：飞书创建应用与接入 kbot](docs/lesson-22-feishu-kbot.md) · [运行说明](examples/lesson22/README.md)
-
-第 21 课可直接打开两个终端演示：
-
-```bash
-# 终端 A：外部物流服务
-make logistics-mock-run
-# 终端 B：kbot Runtime 通过 A2A 查询物流
-make a2a-demo
-```
-
-第 22 课飞书接入在本地配置 `KBOT_LARK_APP_ID`、`KBOT_LARK_APP_SECRET` 后运行 `make feishu-demo`。应用权限、长连接订阅和发布步骤见第 22 课示例文档。使用 `ARGS='-live-model'` 可切换到配置的大模型。
 
 ## 豆包模型准备
 
@@ -64,7 +51,7 @@ Runner 需要本机 Docker daemon，并会为每次 Python/Bash 调用创建一�
 - `XX-start`：本课开始前可编译、可测试的代码；
 - `XX-end`：完成本课核心实现并通过验收的代码。
 
-## 第 01 课起点
+## 当前起点
 
 `01-start` 只提供：
 

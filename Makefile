@@ -1,19 +1,4 @@
-.PHONY: build test run sandbox-runner-build sandbox-runner-run migrate-up migrate-down admin-build crossborder-build crossborder-test doubao-check logistics-mock-run a2a-demo feishu-demo lesson21-test lesson22-test
-
-logistics-mock-run:
-	go run ./cmd/logistics-mock $(ARGS)
-
-a2a-demo:
-	go run ./cmd/lesson21-demo $(ARGS)
-
-feishu-demo:
-	go run ./cmd/lesson22-demo $(ARGS)
-
-lesson21-test:
-	go test ./internal/demo/... ./internal/runtime/tooling ./cmd/lesson21-demo ./cmd/logistics-mock
-
-lesson22-test:
-	go test ./internal/integration/... ./internal/config ./cmd/lesson22-demo ./cmd/server
+.PHONY: build test run sandbox-runner-build sandbox-runner-run migrate-up migrate-down admin-build crossborder-build crossborder-test insurance-test deploy-config doubao-check
 
 build:
 	@mkdir -p bin
@@ -50,6 +35,12 @@ crossborder-build:
 
 crossborder-test:
 	$(MAKE) -C projects/crossborder test
+
+insurance-test:
+	$(MAKE) -C projects/insurance test
+
+deploy-config:
+	docker compose --env-file .env.example -f deploy/compose.yaml config
 
 .PHONY: study
 study:

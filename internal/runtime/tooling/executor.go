@@ -163,6 +163,29 @@ func (e *Executor) Execute(ctx context.Context, call Call) (Result, error) {
 		}
 		return handler(ctx, call.WorkspaceID, arguments)
 	}
+	if version.SourceType == "mcp_server" {
+		endpoint, err := url.Parse(version.Endpoint)
+		if err != nil {
+			return Result{}, fmt.Errorf("parse MCP endpoint: %w", err)
+		}
+		if err := e.validateEndpoint(endpoint); err != nil {
+			return Result{}, err
+		}
+		toolName, _ := arguments["tool_name"].(string)
+		toolArguments, _ := arguments["arguments"].(map[string]any)
+		if strings.TrimSpace(toolName) == "" {
+			return Result{}, fmt.Errorf("MCP tool requires tool_name")
+		}
+		headers, err := toolAuthHeaders(version.AuthConfig)
+		if err != nil {
+			return Result{}, err
+		}
+		payload, err := callMCPTool(ctx, endpoint.String(), toolName, toolArguments, headers, e.client)
+		if err != nil {
+			return Result{}, err
+		}
+		return Result{StatusCode: http.StatusOK, Body: payload}, nil
+	}
 	if version.SourceType == "a2a" {
 		message, _ := arguments["message"].(string)
 		if message == "" {
@@ -274,7 +297,7 @@ func (e *Executor) Bind(ctx context.Context, workspaceID string, versionIDs []st
 			Name: version.Name, VersionID: version.ID,
 			SourceType:      version.SourceType,
 			Info:            &schema.ToolInfo{Name: version.Name, Desc: version.Description, ParamsOneOf: schema.NewParamsOneOfByJSONSchema(params)},
-			RequiresNetwork: version.SourceType == "rest_api" || version.SourceType == "a2a" || version.SourceType == "",
+			RequiresNetwork: version.SourceType == "rest_api" || version.SourceType == "mcp_server" || version.SourceType == "a2a" || version.SourceType == "",
 			KBScoped:        version.SourceType == "internal_sdk" && version.Endpoint == "search_knowledge_base",
 			Sensitive:       version.Sensitive,
 		})

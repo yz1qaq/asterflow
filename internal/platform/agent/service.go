@@ -287,7 +287,7 @@ func (s *Service) ConversationDetail(ctx context.Context, workspaceID, userID, c
 }
 
 // ResolveVersion pins an Agent environment to the immutable version currently
-// promoted there. Channel startup uses this to validate its configured target.
+// promoted there. Team snapshots call this at publish time.
 func (s *Service) ResolveVersion(ctx context.Context, workspaceID, agentID, environment string) (string, error) {
 	if environment == "" {
 		environment = "dev"

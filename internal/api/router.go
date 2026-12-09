@@ -23,6 +23,7 @@ import (
 	"github.com/yz1qaq/asterflow/internal/platform/modelconfig"
 	"github.com/yz1qaq/asterflow/internal/platform/prompt"
 	"github.com/yz1qaq/asterflow/internal/platform/skill"
+	platformteam "github.com/yz1qaq/asterflow/internal/platform/team"
 	platformtool "github.com/yz1qaq/asterflow/internal/platform/tool"
 	"github.com/yz1qaq/asterflow/internal/runtime/engine"
 	"github.com/yz1qaq/asterflow/internal/runtime/guard"
@@ -42,6 +43,9 @@ type ControlPlane struct {
 	Guard          *guard.Service
 	Evaluator      *platformeval.Service
 	EvalData       *platformeval.Catalog
+	Teams          *platformteam.Service
+	Webhook        http.Handler
+	Lark           http.Handler
 	ApprovalWorker interface{ Wake() }
 }
 
@@ -114,6 +118,12 @@ func NewRouterWithControlPlane(iamService *iam.Service, runtime ChatRuntime, con
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	})
+	if control.Webhook != nil {
+		router.Method(http.MethodPost, "/api/v1/integrations/webhook", control.Webhook)
+	}
+	if control.Lark != nil {
+		router.Method(http.MethodPost, "/api/v1/integrations/lark/events", control.Lark)
+	}
 	router.Post("/api/v1/auth/register", func(w http.ResponseWriter, r *http.Request) {
 		var req struct{ Email, Password, Name string }
 		if json.NewDecoder(r.Body).Decode(&req) != nil {
@@ -157,6 +167,7 @@ func NewRouterWithControlPlane(iamService *iam.Service, runtime ChatRuntime, con
 				"role":         middleware.WorkspaceRole(r.Context()),
 			})
 		})
+		registerTeamRoutes(protected, iamService, runtime, control)
 		if control.Agents != nil {
 			protected.With(middleware.Workspace(iamService)).Get("/api/v1/agents", func(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, http.StatusOK, control.Agents.ListAgents(r.Context(), middleware.WorkspaceID(r.Context())))

@@ -16,6 +16,8 @@ import (
 	postgresinfra "github.com/yz1qaq/asterflow/internal/infrastructure/postgres"
 	"github.com/yz1qaq/asterflow/internal/integration"
 	"github.com/yz1qaq/asterflow/internal/integration/lark"
+	"github.com/yz1qaq/asterflow/internal/integration/replay"
+	"github.com/yz1qaq/asterflow/internal/integration/webhook"
 	"github.com/yz1qaq/asterflow/internal/platform/agent"
 	"github.com/yz1qaq/asterflow/internal/platform/approval"
 	"github.com/yz1qaq/asterflow/internal/platform/audit"
@@ -25,6 +27,7 @@ import (
 	"github.com/yz1qaq/asterflow/internal/platform/modelconfig"
 	"github.com/yz1qaq/asterflow/internal/platform/prompt"
 	"github.com/yz1qaq/asterflow/internal/platform/skill"
+	platformteam "github.com/yz1qaq/asterflow/internal/platform/team"
 	platformtool "github.com/yz1qaq/asterflow/internal/platform/tool"
 	"github.com/yz1qaq/asterflow/internal/runtime/engine"
 	"github.com/yz1qaq/asterflow/internal/runtime/guard"
@@ -63,6 +66,7 @@ func main() {
 		log.Fatalf("create LLM gateway: %v", err)
 	}
 	agents := agent.NewPostgresService(pool)
+	teams := platformteam.NewPostgresService(agents, pool)
 	runtime := engine.New(agents, gateway)
 	toolRegistry := platformtool.NewRegistry()
 	knowledgeBases := kb.NewService()
@@ -78,7 +82,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("create sandbox runner client: %v", err)
 	}
-	toolExecutor := tooling.NewExecutor(toolRegistry, nil, "crossborder-sim", "localhost", "127.0.0.1").WithSandbox(sandboxClient)
+	toolExecutor := tooling.NewExecutor(toolRegistry, nil, "crossborder-sim", "insurance-sim", "localhost", "127.0.0.1").WithSandbox(sandboxClient)
 	toolExecutor.RegisterSDK("search_knowledge_base", func(ctx context.Context, workspaceID string, arguments map[string]any) (tooling.Result, error) {
 		kbID, _ := arguments["kb_id"].(string)
 		query, _ := arguments["query"].(string)
@@ -98,13 +102,19 @@ func main() {
 	})
 	runtime.WithTools(toolExecutor).WithRuntimeConfig(prompts, profiles).WithSkills(skills).WithApprovals(approvals).WithGuard(guards).WithAudit(auditLedger)
 	approvalWorker := engine.NewApprovalWorker(approvals, runtime, "course-server-worker")
+	replayGuard := replay.NewPostgres(pool, replay.DefaultWindow)
+	channelConsumer := integration.NewRuntimeConsumer(agents, runtime, cfg.ChannelWorkspaceID, cfg.ChannelAgentID, cfg.ChannelAgentEnv, func(source, eventID, answer string) {
+		log.Printf("channel answer source=%s event_id=%s answer=%q", source, eventID, answer)
+	})
 
 	server := &http.Server{
 		Addr: cfg.HTTPAddr,
 		Handler: api.NewRouterWithControlPlane(iamService, runtime, api.ControlPlane{
 			Agents: agents, Approvals: approvals, Audit: auditLedger, Tools: toolRegistry, KBs: knowledgeBases, Search: knowledgeSearch,
 			Prompts: prompts, Profiles: profiles, Skills: skills, Guard: guards,
-			Evaluator: evaluator, EvalData: evalData,
+			Evaluator: evaluator, EvalData: evalData, Teams: teams,
+			Webhook:        webhook.NewHandlerWithReplay(cfg.WebhookSecret, replayGuard, channelConsumer.Callback("webhook")),
+			Lark:           lark.NewHandlerWithReplay(cfg.LarkEncryptKey, replayGuard, channelConsumer.Callback("lark")),
 			ApprovalWorker: approvalWorker,
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
@@ -118,28 +128,6 @@ func main() {
 		syscall.SIGTERM,
 	)
 	defer stop()
-	if cfg.LarkAppID != "" {
-		if _, err := agents.ResolveVersion(ctx, cfg.ChannelWorkspaceID, cfg.ChannelAgentID, cfg.ChannelAgentEnv); err != nil {
-			log.Fatalf("Feishu channel target: %v", err)
-		}
-		dialogue, err := integration.NewDialogue(agents, runtime, cfg.ChannelWorkspaceID, cfg.ChannelAgentID, cfg.ChannelAgentEnv)
-		if err != nil {
-			log.Fatal(err)
-		}
-		bot, err := lark.NewBot(lark.BotConfig{AppID: cfg.LarkAppID, AppSecret: cfg.LarkAppSecret, TenantKey: cfg.LarkTenantKey}, dialogue, nil)
-		if err != nil {
-			log.Fatal(err)
-		}
-		botDone := make(chan struct{})
-		defer func() { stop(); <-botDone }()
-		go func() {
-			defer close(botDone)
-			if err := bot.Run(ctx); err != nil && ctx.Err() == nil {
-				log.Printf("Feishu bot stopped: %v", err)
-				stop()
-			}
-		}()
-	}
 	go func() {
 		if err := approvalWorker.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 			log.Printf("approval worker stopped: %v", err)
