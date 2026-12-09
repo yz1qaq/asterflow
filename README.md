@@ -1,6 +1,6 @@
 # AsterFlow 课程 · 01 平台骨架与会话快照
 
-本目录是第 01 课的起点。在仓库根目录运行本课命令。用 `make study` 打开课程，切换分支后页面仍可阅读。
+本目录是第 01 课的完成代码。在仓库根目录运行本课命令。用 `make study` 打开课程，切换分支后页面仍可阅读。
 
 ```sh
 git switch course/01
@@ -8,7 +8,7 @@ git diff lesson-01-start..course/01
 git switch codex/asterflow-final
 ```
 
-课程源码按 Apache-2.0 移植自 [Q1mi/kbot 的 01-start 快照](https://github.com/Q1mi/kbot/tree/d23228664e2790a0d4b201205ff07dd50e4e5b8a/kbot-course)，调整了仓库根目录、Go 模块和学习入口。下面是快照配套的原课说明。
+课程源码按 Apache-2.0 移植自 [Q1mi/kbot 的 01-end 快照](https://github.com/Q1mi/kbot/tree/11b93b36fae21ceecd1206ebdef494ea2796b119/kbot-course)，调整了仓库根目录、Go 模块和学习入口。下面是快照配套的原课说明。
 
 # kbot-course
 
@@ -37,6 +37,13 @@ git switch codex/asterflow-final
 - 最小 Makefile；
 - `/healthz`；
 - SIGINT/SIGTERM 与优雅退出。
+
+第 01 课结束后，项目将增加：
+
+- `internal/domain`：最小领域对象；
+- `internal/platform`：控制面入口；
+- `internal/runtime/engine`：Runtime 稳定接口；
+- Conversation 固定 AgentVersion 的自动化测试。
 
 ## 基础命令
 
