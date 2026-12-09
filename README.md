@@ -1,6 +1,6 @@
 # AsterFlow 课程 · 17 审批卡片与恢复
 
-本目录是第 17 课的起点。在仓库根目录运行本课命令。用 `make study` 打开课程，切换分支后页面仍可阅读。
+本目录是第 17 课的完成代码。在仓库根目录运行本课命令。用 `make study` 打开课程，切换分支后页面仍可阅读。
 
 ```sh
 git switch course/17
@@ -8,7 +8,7 @@ git diff lesson-17-start..course/17
 git switch codex/asterflow-final
 ```
 
-课程源码按 Apache-2.0 移植自 [Q1mi/kbot 的 17-start 快照](https://github.com/Q1mi/kbot/tree/6fbdcfb715f246c9bc6974082243337ef67235ea/kbot-course)，调整了仓库根目录、Go 模块和学习入口。下面是快照配套的原课说明。
+课程源码按 Apache-2.0 移植自 [Q1mi/kbot 的 17-end 快照](https://github.com/Q1mi/kbot/tree/bd55c66fba5949c8ede87dc203242957d41815bd/kbot-course)，调整了仓库根目录、Go 模块和学习入口。下面是快照配套的原课说明。
 
 # kbot-course
 
