@@ -1,6 +1,6 @@
 # AsterFlow 课程 · 11 混合检索
 
-本目录是第 11 课的起点。在仓库根目录运行本课命令。用 `make study` 打开课程，切换分支后页面仍可阅读。
+本目录是第 11 课的完成代码。在仓库根目录运行本课命令。用 `make study` 打开课程，切换分支后页面仍可阅读。
 
 ```sh
 git switch course/11
@@ -8,7 +8,7 @@ git diff lesson-11-start..course/11
 git switch codex/asterflow-final
 ```
 
-课程源码按 Apache-2.0 移植自 [Q1mi/kbot 的 11-start 快照](https://github.com/Q1mi/kbot/tree/e6b9a5c1e4f4ec95c9c45b3671b86bb6ac34844b/kbot-course)，调整了仓库根目录、Go 模块和学习入口。下面是快照配套的原课说明。
+课程源码按 Apache-2.0 移植自 [Q1mi/kbot 的 11-end 快照](https://github.com/Q1mi/kbot/tree/36d3c61f7e6d0277e109bafde58e9efe0c596550/kbot-course)，调整了仓库根目录、Go 模块和学习入口。下面是快照配套的原课说明。
 
 # kbot-course
 
