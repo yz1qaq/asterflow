@@ -1,21 +1,20 @@
-# AsterFlow 课程 · 19 追踪与审计
+# AsterFlow 课程 · 20 评测门禁
 
-本目录是第 19 课的完成代码。在仓库根目录运行本课命令。用 `make study` 打开课程，切换分支后页面仍可阅读。
+本目录是第 20 课的起点。在仓库根目录运行本课命令。用 `make study` 打开课程，切换分支后页面仍可阅读。
 
 ```sh
-git switch course/19
-git diff lesson-19-start..course/19
+git switch course/20
+git diff lesson-20-start..course/20
 git switch codex/asterflow-final
 ```
 
-课程源码按 Apache-2.0 移植自 [Q1mi/kbot 的 19-end 快照](https://github.com/Q1mi/kbot/tree/45766000e210c1d844178b56e99444cbfa2bb31b/kbot-course)，调整了仓库根目录、Go 模块和学习入口。下面是快照配套的原课说明。
+课程源码按 Apache-2.0 移植自 [Q1mi/kbot 的 20-start 快照](https://github.com/Q1mi/kbot/tree/83133da78ccc3cc6acbaf1734b1a0e14298c8a52/kbot-course)，调整了仓库根目录、Go 模块和学习入口。下面是快照配套的原课说明。
 
 # kbot-course
 
 ## 课程资料
 
 - [课程地图](docs/course-map.md)
-- [第 19 课：Trace 与 Langfuse 接入、演示和验证](docs/langfuse.md)
 
 ## 豆包模型准备
 
