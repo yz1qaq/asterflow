@@ -11,7 +11,10 @@ import (
 
 	"github.com/yz1qaq/asterflow/internal/api"
 	"github.com/yz1qaq/asterflow/internal/config"
+	"github.com/yz1qaq/asterflow/internal/domain"
+	"github.com/yz1qaq/asterflow/internal/platform"
 	"github.com/yz1qaq/asterflow/internal/platform/iam"
+	"github.com/yz1qaq/asterflow/internal/runtime/engine"
 	"github.com/yz1qaq/asterflow/internal/runtime/llm"
 )
 
@@ -21,13 +24,18 @@ func main() {
 		log.Fatal(err)
 	}
 	iamService := iam.New(iam.NewMemoryStore(), cfg.JWTSecret, cfg.JWTIssuer)
-	if _, err := llm.NewGateway(cfg); err != nil {
+	gateway, err := llm.NewGateway(cfg)
+	if err != nil {
 		log.Fatalf("create LLM gateway: %v", err)
 	}
+	controlPlane := platform.New()
+	controlPlane.PutSnapshot(&engine.AgentSnapshot{ID: "demo-v1", AgentID: "demo", SystemPrompt: "你是 kbot 课堂助手。", MaxSteps: 4})
+	controlPlane.PutConversation(&domain.Conversation{ID: "demo-conversation", AgentID: "demo", AgentVersionID: "demo-v1"})
+	runtime := engine.New(controlPlane, gateway)
 
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           api.NewRouter(iamService),
+		Handler:           api.NewRouter(iamService, runtime),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 

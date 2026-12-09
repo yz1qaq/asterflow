@@ -1,6 +1,6 @@
 # AsterFlow 课程 · 06 流式会话
 
-本目录是第 06 课的起点。在仓库根目录运行本课命令。用 `make study` 打开课程，切换分支后页面仍可阅读。
+本目录是第 06 课的完成代码。在仓库根目录运行本课命令。用 `make study` 打开课程，切换分支后页面仍可阅读。
 
 ```sh
 git switch course/06
@@ -8,7 +8,7 @@ git diff lesson-06-start..course/06
 git switch codex/asterflow-final
 ```
 
-课程源码按 Apache-2.0 移植自 [Q1mi/kbot 的 06-start 快照](https://github.com/Q1mi/kbot/tree/c84b481afec9f17b249d837c1c64b5ed5fb91869/kbot-course)，调整了仓库根目录、Go 模块和学习入口。下面是快照配套的原课说明。
+课程源码按 Apache-2.0 移植自 [Q1mi/kbot 的 06-end 快照](https://github.com/Q1mi/kbot/tree/66d267a024bb24808f949a98be6c48a0022a1d0e/kbot-course)，调整了仓库根目录、Go 模块和学习入口。下面是快照配套的原课说明。
 
 # kbot-course
 
