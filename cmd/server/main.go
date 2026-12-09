@@ -12,8 +12,7 @@ import (
 
 	"github.com/yz1qaq/asterflow/internal/api"
 	"github.com/yz1qaq/asterflow/internal/config"
-	"github.com/yz1qaq/asterflow/internal/domain"
-	"github.com/yz1qaq/asterflow/internal/platform"
+	"github.com/yz1qaq/asterflow/internal/platform/agent"
 	"github.com/yz1qaq/asterflow/internal/platform/iam"
 	"github.com/yz1qaq/asterflow/internal/platform/kb"
 	"github.com/yz1qaq/asterflow/internal/platform/modelconfig"
@@ -37,10 +36,8 @@ func main() {
 	if err != nil {
 		log.Fatalf("create LLM gateway: %v", err)
 	}
-	controlPlane := platform.New()
-	controlPlane.PutSnapshot(&engine.AgentSnapshot{ID: "demo-v1", AgentID: "demo", SystemPrompt: "你是 kbot 课堂助手。", MaxSteps: 4})
-	controlPlane.PutConversation(&domain.Conversation{ID: "demo-conversation", AgentID: "demo", AgentVersionID: "demo-v1"})
-	runtime := engine.New(controlPlane, gateway)
+	agents := agent.NewService()
+	runtime := engine.New(agents, gateway)
 	toolRegistry := platformtool.NewRegistry()
 	knowledgeBases := kb.NewService()
 	knowledgeSearch := retriever.NewKnowledgeSearch(knowledgeBases)
@@ -74,7 +71,7 @@ func main() {
 	server := &http.Server{
 		Addr: cfg.HTTPAddr,
 		Handler: api.NewRouterWithControlPlane(iamService, runtime, api.ControlPlane{
-			Tools: toolRegistry, KBs: knowledgeBases, Search: knowledgeSearch,
+			Agents: agents, Tools: toolRegistry, KBs: knowledgeBases, Search: knowledgeSearch,
 			Prompts: prompts, Profiles: profiles, Skills: skills,
 		}),
 		ReadHeaderTimeout: 5 * time.Second,

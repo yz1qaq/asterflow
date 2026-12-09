@@ -1,6 +1,6 @@
 # AsterFlow 课程 · 14 Agent 版本与会话
 
-本目录是第 14 课的起点。在仓库根目录运行本课命令。用 `make study` 打开课程，切换分支后页面仍可阅读。
+本目录是第 14 课的完成代码。在仓库根目录运行本课命令。用 `make study` 打开课程，切换分支后页面仍可阅读。
 
 ```sh
 git switch course/14
@@ -8,7 +8,7 @@ git diff lesson-14-start..course/14
 git switch codex/asterflow-final
 ```
 
-课程源码按 Apache-2.0 移植自 [Q1mi/kbot 的 14-start 快照](https://github.com/Q1mi/kbot/tree/2bdfd5823d0c631dce8d483ec472b9659bc390f4/kbot-course)，调整了仓库根目录、Go 模块和学习入口。下面是快照配套的原课说明。
+课程源码按 Apache-2.0 移植自 [Q1mi/kbot 的 14-end 快照](https://github.com/Q1mi/kbot/tree/22565c4e2146a31f048160912e619838dc96626f/kbot-course)，调整了仓库根目录、Go 模块和学习入口。下面是快照配套的原课说明。
 
 # kbot-course
 
