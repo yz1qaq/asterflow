@@ -1,6 +1,6 @@
 # AsterFlow 课程 · 09 ReAct 工具循环
 
-本目录是第 09 课的起点。在仓库根目录运行本课命令。用 `make study` 打开课程，切换分支后页面仍可阅读。
+本目录是第 09 课的完成代码。在仓库根目录运行本课命令。用 `make study` 打开课程，切换分支后页面仍可阅读。
 
 ```sh
 git switch course/09
@@ -8,7 +8,7 @@ git diff lesson-09-start..course/09
 git switch codex/asterflow-final
 ```
 
-课程源码按 Apache-2.0 移植自 [Q1mi/kbot 的 09-start 快照](https://github.com/Q1mi/kbot/tree/99b7103bdc58aa73234c23f9ae9b3258a22cab02/kbot-course)，调整了仓库根目录、Go 模块和学习入口。下面是快照配套的原课说明。
+课程源码按 Apache-2.0 移植自 [Q1mi/kbot 的 09-end 快照](https://github.com/Q1mi/kbot/tree/f7db70057a3eec41ca6b87973322f7ddf7cca47c/kbot-course)，调整了仓库根目录、Go 模块和学习入口。下面是快照配套的原课说明。
 
 # kbot-course
 
@@ -26,6 +26,17 @@ export KBOT_LLM_MODEL="doubao-seed-2-0-lite-260215"
 ```
 
 `KBOT_LLM_BASE_URL` 默认使用 `https://ark.cn-beijing.volces.com/api/v3`。密钥只通过环境变量注入。
+
+从第 08 课开始，代码执行由独立 Sandbox Runner 承担。先设置内部 Token，
+再启动 Runner；API 和 Runner 必须使用同一个值：
+
+```bash
+export KBOT_SANDBOX_RUNNER_TOKEN="replace-with-at-least-32-characters"
+make sandbox-runner-run
+```
+
+Runner 需要本机 Docker daemon，并会为每次 Python/Bash 调用创建一个禁网、
+只读、非 root、资源受限的一次性容器。
 
 本仓库保存《Go 企业级 AI Agent 平台实战》的逐课代码。
 
