@@ -1,6 +1,6 @@
 # AsterFlow 课程 · 15 PostgreSQL 持久化
 
-本目录是第 15 课的起点。在仓库根目录运行本课命令。用 `make study` 打开课程，切换分支后页面仍可阅读。
+本目录是第 15 课的完成代码。在仓库根目录运行本课命令。用 `make study` 打开课程，切换分支后页面仍可阅读。
 
 ```sh
 git switch course/15
@@ -8,7 +8,7 @@ git diff lesson-15-start..course/15
 git switch codex/asterflow-final
 ```
 
-课程源码按 Apache-2.0 移植自 [Q1mi/kbot 的 15-start 快照](https://github.com/Q1mi/kbot/tree/6470e5e2b42284da7d146ecd8f1aa89bfb219004/kbot-course)，调整了仓库根目录、Go 模块和学习入口。下面是快照配套的原课说明。
+课程源码按 Apache-2.0 移植自 [Q1mi/kbot 的 15-end 快照](https://github.com/Q1mi/kbot/tree/09c998ca841c04c0015f2c8c1bca4fadaf23e301/kbot-course)，调整了仓库根目录、Go 模块和学习入口。下面是快照配套的原课说明。
 
 # kbot-course
 
