@@ -1,6 +1,6 @@
 # AsterFlow 课程 · 23 容器交付
 
-本目录是第 23 课的起点。在仓库根目录运行本课命令。用 `make study` 打开课程，切换分支后页面仍可阅读。
+本目录是第 23 课的完成代码。在仓库根目录运行本课命令。用 `make study` 打开课程，切换分支后页面仍可阅读。
 
 ```sh
 git switch course/23
@@ -8,7 +8,7 @@ git diff lesson-23-start..course/23
 git switch codex/asterflow-final
 ```
 
-课程源码按 Apache-2.0 移植自 [Q1mi/kbot 的 23-start 快照](https://github.com/Q1mi/kbot/tree/cc3c9782fc9ef0e3043731d86bedecae7663a017/kbot-course)，调整了仓库根目录、Go 模块和学习入口。下面是快照配套的原课说明。
+课程源码按 Apache-2.0 移植自 [Q1mi/kbot 的 23-end 快照](https://github.com/Q1mi/kbot/tree/76c08713bec39d4b99a2796ceb261fd3b482acd2/kbot-course)，调整了仓库根目录、Go 模块和学习入口。下面是快照配套的原课说明。
 
 # kbot-course
 
@@ -74,6 +74,14 @@ make build
 make test
 make run
 ```
+
+全量验收：
+
+```bash
+make verify
+```
+
+课程标签与每课核心增量见 [docs/course-map.md](docs/course-map.md)，完整本地环境见 [deploy/README.md](deploy/README.md)。
 
 ## Admin Console
 
