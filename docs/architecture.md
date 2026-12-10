@@ -1,62 +1,103 @@
-# kbot 最小架构
+# asterflow 架构综述
 
-第 01 课先建立四层依赖方向：
+> 本文帮助学员在 30 分钟内建立全局认知，并说明当前实现边界与后续演进方向。
 
-```text
-API
- ↓
-Platform（控制面：配置、版本、发布）
- ↓ immutable snapshot
-Runtime（数据面：对话、检索、工具执行）
- ↓
-Infrastructure
+## 一句话
+
+asterflow 是面向 Go 开发者的企业级 AI Agent 教学平台：工程师开发原子 Tools 与 KB，Agent 设计者管理 Prompts 与 Skills，业务用户通过对话、IM 或 Webhook 使用 Agent。
+
+## 分层
+
+```
+接入层 (api)         REST / SSE / A2UI / WS / Webhook
+   │
+控制面 (platform)    iam / prompt / tool / skill / kb / agent / eval / audit
+   │   配置快照
+数据面 (runtime)     engine(Eino ADK+Skill) / llm / tooling / sandbox client /
+   │                 retriever / promptcache / guard / cache / team
+执行隔离             sandbox-runner → Docker daemon → 一次性 Python/Bash 容器
+基础设施 (infra)     postgres / redis / otel / jobs / metrics
 ```
 
-当前版本只定义控制面与 Runtime 之间的稳定接口。
+**控制面 vs 数据面分离**：控制面管"配置/版本/权限"，数据面管"对话/检索/工具执行"。二者通过 **immutable 配置快照** 通信——Runtime 启动 Agent 时拉一份含所有依赖具体版本号的快照，不实时回查。
 
-Conversation 固定 AgentVersion ID。Runtime 每次都按照这个固定版本解析
-AgentSnapshot，因此控制面发布新版本后，已有会话仍能保持原有行为。
+## 关键机制（按能力域）
+
+- **M1 地基**：IAM（JWT + 中间件链 recover→requestid→log→trace→CORS→auth→workspace）、最简 Runtime、SSE/WS、docker-compose。
+- **M2 能力**：Tool Registry（rest_api/mcp_server/internal_sdk/code_execution/a2a 五源，平台 `Executor` 适配 Eino `InvokableTool`）、Docker Sandbox、KB（Connector + ingest 状态机 + Eino Retriever Router + PostgreSQL 混合检索）。
+- **M3 配方**：Prompt/模型原子不可变版本、环境基线、Candidate 灰度、Provider Account/Deployment/Profile 控制面、Eino ChatTemplate、本地缓存与 Pub/Sub；Skills 使用 Eino Skill Middleware 实现 L1/L2 渐进式披露；Agent/Conversation 固化配置快照。
+- **M4 工程化**：Guard（注入/PII/限流/配额/分级路由，按 4 个 Hook 注入）、Eval 门禁（三层 Judge + CI 阻断）、Audit（对话与 Tool/Skill/Sandbox 结构化飞行记录仪）、Cache（Embedding/Redis 幂等与分布式锁）、OTel GenAI 语义约定 + Prometheus + Langfuse。
+- **M5 向外**：多 Agent（Supervisor 使用 ChatModelAgent + AgentTool，Pipeline 使用确定性顺序编排）、A2A v1.0.1 互联（AgentCard + JSON-RPC `SendMessage`）、A2UI v0.9.1 受控生成式 UI、飞书/Webhook 入站适配、Go SDK + asterctl。
+
+## 数据流：一次对话
+
+```
+用户消息
+  → 建立 Langfuse Trace context（user / session / release / metadata）
+  → Guard.OnInput（注入检测 + PII 脱敏）
+  → 取/建 Conversation（pin AgentVersion，并解析 baseline/candidate）
+  → 固化 PromptVersion / ModelProfileVersion / generation config / experiment variant
+  → 按 pinned 版本解析快照（Prompt 渲染 / Skill specs / Tool IDs）
+  → Eino ChatModelAgent + Runner：
+        ChatModel 识别 tool_calls → ToolsNode 执行 Tool/KB/网络权限中间件并回喂
+        Skill Middleware 暴露 L1 元数据，调用 skill 工具后加载 L2 并收窄 Tool/KB 范围
+        敏感 Tool → StatefulInterrupt + checkpoint + pending approval → SSE 发 A2UI surface
+        A2UI action 批准 → approval ID 定位 interrupt address → Worker 用 ResumeWithParams 定点恢复
+  → Guard.OnOutput（出站 PII 脱敏）→ 流式 emit
+  → 持久化消息 + Audit 轨迹
+```
 
 ## 独立 Sandbox Runner
 
-`code_execution` Tool 通过内部 HTTP 调用 `cmd/sandbox-runner`。业务服务只持有
-Runner URL 和 Bearer Token，Docker Socket 仅挂载到 Runner：
+`code_execution` Tool 通过内部 HTTP 调用 `cmd/sandbox-runner`。App 与 Worker 不持有 Docker Socket；Runner 使用固定的服务端策略创建一次性容器，请求只能提交 `language` 和 `code`。
 
 ```text
-Agent ReAct → Tool Executor → Sandbox HTTP Client
+Eino ToolsNode → Tool Executor → Sandbox HTTP Client
                               ↓ Bearer Token
                        sandbox-runner
                               ↓ Docker CLI
         Python/Bash 一次性容器（禁网、只读、非 root、资源受限）
 ```
 
-课堂默认限制为 256MB 内存、0.5 CPU、64 PID、64MB `/tmp`、30 秒超时、
-64KB 代码、1MB 输出和 4 个并发。执行请求只能提交语言与代码，无法覆盖这些限制。
-Runner 启动时先清理孤儿容器、预拉取 digest 固定的 Python/Bash 镜像，并把镜像就绪
-纳入 `/readyz`；并发槽满时立即返回 429，避免请求排队耗尽上游连接。
+默认边界：256MB 内存、0.5 CPU、64 PID、64MB `/tmp`、30 秒超时、64KB 代码、1MB stdout/stderr、单 Runner 4 并发。Runner 额外启用 `cap-drop=ALL`、`no-new-privileges` 和文件描述符上限。所有参数只能由部署环境配置。
 
-REST Tool 在注册后按固定版本执行。Executor 会执行完整 JSON Schema 校验、精确主机
-allowlist、拨号前 DNS/IP 解析和同源重定向约束；Tool 凭据以 AES-GCM 密文留在注册表，
-API 只暴露 `has_auth`，Runtime 解析固定版本后才取得凭据并写入受限 Header。
-Docker Socket 权限很高，课堂与开发环境应限制 Runner 的网络入口；生产环境可以在
-保持内部 HTTP 契约的前提下换用 gVisor、Kata Containers 或 Kubernetes 沙箱后端。
+Docker Socket 具备宿主机高权限，Runner 应部署在专用节点或开发环境中，并限制网络入口。生产演进可将 Runner 内部执行后端替换为 Kubernetes Agent Sandbox + gVisor；App 的 Tool Calling 与内部执行协议可以继续复用。
 
-## PostgreSQL 主路径
+## 技术选型要点
 
-第 15 课起，Server 启动时必须连接 PostgreSQL。用户、Workspace 成员、Agent、不可变
-Agent Version、环境指针、Conversation 和 Message 都由数据库存储；内存实现继续作为
-快速单元测试 fixture。Conversation 使用 `(agent_version_id, workspace_id, agent_id)`
-复合外键固定同一 Workspace 内的真实版本，多轮消息按 `(created_at, id)` 稳定回放。
+Go 1.26.6 · Gin 路由 · pgx + sqlc · PostgreSQL + pgvector · go-redis · asynq · JWT · AES-GCM ·
+Eino v0.9.15 ChatModel / ADK · OTel + Langfuse + Prometheus · A2UI v0.9.1。
 
-敏感 Tool 会把当时的消息、有效 Tool Version 集合和剩余步骤固化为 checkpoint。
-A2UI action 只执行带身份与 Workspace 校验的审批状态迁移；后台 Approval Worker 从
-PostgreSQL 扫描已批准任务，通过 lease + fencing token 抢占执行，成功后 CAS 完成，
-失败按上限重试。HTTP 请求生命周期不会承载 Tool 副作用。
+## Langfuse 与 A2UI 的边界
 
-## OpenTelemetry 与审计
+Langfuse 接收 OTel traces，承担模型调用、Token、Guard、Tool 和审批链路的观测与排障。asterflow 的业务库
+继续保存 Conversation、Message、Approval、Checkpoint 和 Audit 等事实记录。
 
-配置 `OTEL_EXPORTER_OTLP_ENDPOINT` 或 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` 后，
-Server 会安装带批量导出的 OpenTelemetry SDK。将 OTLP/HTTP 地址指向 Langfuse，并通过
-`OTEL_EXPORTER_OTLP_HEADERS` 提供认证信息。Agent Run 携带 Workspace、Agent Version、
-Conversation 和 User 稳定维度，模型与工具操作作为子 Span 输出；高风险操作同时写入
-按 Workspace 隔离的哈希链审计账本。
+A2UI 负责在对话流中传递声明式 surface。服务端与浏览器共同限制 Catalog、组件和 action；真正的审批
+状态变更仍由带身份、Workspace 和业务归属校验的 API 完成。当前受控组件集聚焦敏感工具审批，详见
+`docs/labs/langfuse-a2ui-demo.md`。
+
+**检索演进目标**：当前 Compose 装配使用 PostgreSQL `simple + ts_rank_cd`、pgvector 和应用层 RRF，
+作为轻量可运行基线。后续生产演进可增加 OpenSearch：PostgreSQL 作为事实数据源，
+通过 Transactional Outbox + Asynq 同步可重建搜索索引，使用 IK 中文分词、BM25、k-NN 和 RRF；
+pgvector 保留为轻量部署与故障降级实现。
+
+## 当前实现边界
+
+默认运行路径已经使用 PostgreSQL、pgvector 与 Redis，实现 server/worker 跨进程共享、审计留证和持久化评估集。
+各 `Memory*Store` 仍作为测试 fixture 和 `db == nil` 时的轻量装配存在，同一组 contract test 会验证内存与
+PostgreSQL 两种实现。
+
+当前实现边界与验证结果以本节、根目录 README 和代码为准。
+
+主运行路径是：
+
+```text
+cmd/server
+  → internal/api
+  → internal/platform
+  → internal/runtime
+  → internal/infrastructure
+```
+
+早期重复的 `internal/agent`、`internal/llm`、`internal/server`、`internal/rag` 教学占位实现已删除。

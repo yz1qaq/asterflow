@@ -5,50 +5,102 @@ import (
 	"testing"
 )
 
-type stubSearcher struct {
-	results   []Result
-	workspace string
+// indexCorpus 是测试用的小语料。
+func indexCorpus(t *testing.T) *Retriever {
+	t.Helper()
+	r := New(NewLocalEmbedder(256))
+	docs := []struct {
+		id, content string
+	}{
+		{"doc-refund", "退款政策：用户在七天内可以申请退款，需要提供订单号 SKU-2024。"},
+		{"doc-shipping", "物流配送说明：标准快递三到五个工作日送达，偏远地区顺延。"},
+		{"doc-invoice", "发票开具：企业用户可在订单完成后申请增值税专用发票。"},
+	}
+	chunks := make([]Chunk, 0, len(docs))
+	for i, d := range docs {
+		embs, err := r.embedder.Embed(context.Background(), []string{d.content})
+		if err != nil {
+			t.Fatalf("embed: %v", err)
+		}
+		chunks = append(chunks, Chunk{
+			ID:        d.id,
+			DocID:     d.id,
+			Ordinal:   i,
+			Content:   d.content,
+			Embedding: embs[0],
+		})
+	}
+	if err := r.Index(context.Background(), "kb1", chunks); err != nil {
+		t.Fatalf("index: %v", err)
+	}
+	return r
 }
 
-func (s *stubSearcher) Search(_ context.Context, workspaceID, _ string, _ int) ([]Result, error) {
-	s.workspace = workspaceID
-	return append([]Result(nil), s.results...), nil
-}
+func TestHybridSearchRanksRelevantDocFirst(t *testing.T) {
+	r := indexCorpus(t)
 
-func TestHybridUsesReciprocalRankFusion(t *testing.T) {
-	keyword := &stubSearcher{results: []Result{{ID: "keyword-only"}, {ID: "shared", SourceURI: "policy.md", Text: "七天退款"}}}
-	vector := &stubSearcher{results: []Result{{ID: "vector-only"}, {ID: "shared", SourceURI: "policy.md", Text: "七天退款"}}}
-	hybrid := NewHybrid(keyword, vector)
-	results, err := hybrid.Search(context.Background(), "ws-1", "退款政策", 2)
+	got, err := r.Search(context.Background(), "kb1", "怎么申请退款 SKU-2024", 3)
 	if err != nil {
 		t.Fatalf("search: %v", err)
 	}
-	if len(results) != 2 || results[0].ID != "shared" {
-		t.Fatalf("results = %+v", results)
+	if len(got) == 0 {
+		t.Fatal("expected results, got none")
 	}
-	if keyword.workspace != "ws-1" || vector.workspace != "ws-1" {
-		t.Fatal("workspace filter was not propagated")
-	}
-}
-
-func TestHybridValidatesQuery(t *testing.T) {
-	_, err := NewHybrid(&stubSearcher{}, &stubSearcher{}).Search(context.Background(), "ws", "", 3)
-	if err == nil {
-		t.Fatal("expected empty query to fail")
+	if got[0].DocID != "doc-refund" {
+		t.Fatalf("expected doc-refund first, got %s (results: %+v)", got[0].DocID, got)
 	}
 }
 
-func TestHybridDoesNotMixRawScoresIntoRRF(t *testing.T) {
-	keyword := &stubSearcher{results: []Result{{ID: "keyword-only", Score: 1e12}, {ID: "shared", Score: 0.01}}}
-	vector := &stubSearcher{results: []Result{{ID: "shared", Score: -200}, {ID: "vector-only", Score: 999}}}
-	results, err := NewHybrid(keyword, vector).Search(context.Background(), "ws", "query", 3)
+func TestSearchEmptyKB(t *testing.T) {
+	r := New(NewLocalEmbedder(64))
+	got, err := r.Search(context.Background(), "nope", "anything", 5)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("search: %v", err)
 	}
-	if len(results) != 3 || results[0].ID != "shared" {
-		t.Fatalf("RRF results = %#v; shared result should win by appearing in both rankings", results)
+	if got != nil {
+		t.Fatalf("expected nil for empty kb, got %+v", got)
 	}
-	if results[0].Score >= 1 {
-		t.Fatalf("RRF score still contains a raw retrieval score: %f", results[0].Score)
+}
+
+func TestBM25KeywordMatch(t *testing.T) {
+	r := indexCorpus(t)
+	r.mu.RLock()
+	idx := r.indexes["kb1"]
+	r.mu.RUnlock()
+
+	// "发票" 这个关键词只在 doc-invoice 出现，BM25 应把它排第一。
+	got := bm25Search(idx, "增值税专用发票", 3)
+	if len(got) == 0 {
+		t.Fatal("expected bm25 hits")
+	}
+	if got[0].DocID != "doc-invoice" {
+		t.Fatalf("expected doc-invoice first, got %s", got[0].DocID)
+	}
+}
+
+func TestIndexIdempotentOnReindex(t *testing.T) {
+	r := indexCorpus(t)
+
+	// 重新索引同一文档（内容变更），不应产生重复 chunk。
+	embs, _ := r.embedder.Embed(context.Background(), []string{"退款政策已更新：现在支持十四天无理由退款。"})
+	err := r.Index(context.Background(), "kb1", []Chunk{{
+		ID: "doc-refund", DocID: "doc-refund", Content: "退款政策已更新：现在支持十四天无理由退款。", Embedding: embs[0],
+	}})
+	if err != nil {
+		t.Fatalf("reindex: %v", err)
+	}
+
+	r.mu.RLock()
+	idx := r.indexes["kb1"]
+	count := 0
+	for _, c := range idx.chunks {
+		if c.DocID == "doc-refund" {
+			count++
+		}
+	}
+	r.mu.RUnlock()
+
+	if count != 1 {
+		t.Fatalf("expected exactly 1 chunk for doc-refund after reindex, got %d", count)
 	}
 }

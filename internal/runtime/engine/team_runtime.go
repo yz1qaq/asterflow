@@ -7,199 +7,274 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/cloudwego/eino/adk"
 	"github.com/cloudwego/eino/adk/middlewares/patchtoolcalls"
 	einotool "github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/compose"
 	"github.com/cloudwego/eino/schema"
+	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/yz1qaq/asterflow/internal/domain"
-	courseotel "github.com/yz1qaq/asterflow/internal/infrastructure/otel"
-	"github.com/yz1qaq/asterflow/internal/platform/audit"
-	runtimeteam "github.com/yz1qaq/asterflow/internal/runtime/team"
+	"github.com/yz1qaq/asterflow/internal/infrastructure/metrics"
+	"github.com/yz1qaq/asterflow/internal/runtime/guard"
+	"github.com/yz1qaq/asterflow/internal/runtime/llm"
+	"github.com/yz1qaq/asterflow/internal/util"
 )
 
-type teamConversationCreator interface {
-	CreateConversationForVersion(
-		context.Context, string, string, string, string,
-	) (*domain.Conversation, error)
+// TeamMember 是 Supervisor 运行时使用的固定成员版本。
+type TeamMember struct {
+	AgentID        string
+	AgentVersionID string
+	Role           string
 }
 
-// RunSupervisorTeam 使用 Eino ChatModelAgent + AgentTool 运行主管团队。
-// 每个成员继续由 Kbot 标准运行时执行，从而沿用固定版本、工具审批、Guard 与审计能力。
+// TeamStep 记录 Eino AgentTool 对成员 Agent 的一次调用。
+type TeamStep struct {
+	Role    string
+	AgentID string
+	Input   string
+	Output  string
+}
+
+// RunSupervisorTeam 使用 Eino 推荐的 ChatModelAgent + AgentTool 模式运行主管团队。
+// 主管模型可按需调用一个或多个成员，成员仍通过标准 Kbot Runtime 执行并继承版本固定、
+// Guard、审计、工具审批与计量能力。
 func (e *Engine) RunSupervisorTeam(
-	ctx context.Context,
-	supervisor runtimeteam.Member,
-	workers []runtimeteam.Member,
-	input string,
-	workspaceID string,
-	userID string,
-	run runtimeteam.MemberRunner,
-) (result string, steps []runtimeteam.Step, runErr error) {
-	if strings.TrimSpace(supervisor.AgentVersionID) == "" {
-		return "", nil, fmt.Errorf("supervisor agent version is required")
+	ctx context.Context, supervisor TeamMember, workers []TeamMember, input, workspaceID, userID string,
+) (answer string, steps []TeamStep, retErr error) {
+	if strings.TrimSpace(input) == "" {
+		return "", nil, fmt.Errorf("team input is required")
 	}
-	if len(workers) == 0 || run == nil {
-		return "", nil, fmt.Errorf("supervisor workers and runner are required")
+	if len(workers) == 0 {
+		return "", nil, fmt.Errorf("supervisor team has no workers")
 	}
-	snapshot, err := e.platform.GetAgentSnapshotByVersion(ctx, supervisor.AgentVersionID)
-	if err != nil {
-		return "", nil, fmt.Errorf("get supervisor snapshot: %w", err)
-	}
-	if workspaceID == "" {
-		workspaceID = snapshot.WorkspaceID
-	}
-	if snapshot.WorkspaceID != "" && snapshot.WorkspaceID != workspaceID {
-		return "", nil, fmt.Errorf("supervisor agent is outside the active workspace")
-	}
-	creator, ok := e.platform.(teamConversationCreator)
-	if !ok {
-		return "", nil, fmt.Errorf("supervisor conversation persistence is required")
-	}
-	conversation, err := creator.CreateConversationForVersion(
-		ctx, workspaceID, supervisor.AgentID, supervisor.AgentVersionID, userID,
-	)
-	if err != nil {
-		return "", nil, fmt.Errorf("create supervisor conversation: %w", err)
-	}
-	ctx, finishTrace := courseotel.StartRun(ctx, courseotel.RunContext{
-		WorkspaceID: workspaceID, AgentVersionID: snapshot.ID,
-		ConversationID: conversation.ID, UserID: userID,
-	})
-	defer func() { finishTrace(runErr) }()
-	runStatus := "failed"
-	defer func() {
-		if e.audit == nil || userID == "" || workspaceID == "" {
-			return
-		}
-		_, _ = e.audit.Append(context.WithoutCancel(ctx), audit.Event{
-			WorkspaceID: workspaceID, ActorID: userID, Action: "agent.team_run." + runStatus,
-			ResourceID: conversation.ID, Data: map[string]any{"agent_version_id": snapshot.ID},
-		})
-	}()
-	plan, err := e.executionPlan(ctx, snapshot)
+
+	conv, snapshot, err := e.prepareTeamSupervisor(ctx, supervisor, workspaceID, userID)
 	if err != nil {
 		return "", nil, err
 	}
-	teamInput := input
-	if e.guard != nil {
-		decision, guardErr := e.guard.Evaluate(ctx, snapshot.WorkspaceID, "on_input", teamInput)
-		if guardErr != nil {
-			return "", nil, fmt.Errorf("evaluate team input guard: %w", guardErr)
+	turns, _ := e.platform.(conversationTurnCoordinator)
+	turnToken := ""
+	turnFinalized := false
+	if turns != nil {
+		turnToken, err = turns.ClaimConversationTurn(ctx, conv.ID, false)
+		if err != nil {
+			return "", nil, fmt.Errorf("claim supervisor conversation turn: %w", err)
 		}
-		if !decision.Allowed {
-			runStatus = "blocked"
-			return "", nil, fmt.Errorf("team input blocked by guard: %s", strings.Join(decision.Reasons, ", "))
-		}
-		teamInput = decision.SanitizedText
-		plan = e.guardExecutionPlan(plan, snapshot.WorkspaceID)
 	}
-	plan = observeExecutionPlan(plan)
-	if history, ok := e.platform.(ConversationMessageStore); ok {
-		if err := history.AppendMessage(ctx, workspaceID, conversation.ID, "user", teamInput); err != nil {
-			return "", nil, fmt.Errorf("persist supervisor user message: %w", err)
+	runCtx, cancelRun := context.WithCancel(ctx)
+	ctx = runCtx
+	turnStop := make(chan struct{})
+	turnDone := make(chan error, 1)
+	if turns != nil {
+		go e.renewConversationTurn(ctx, turns, conv.ID, turnToken, turnStop, turnDone, cancelRun)
+	}
+	ctx = llm.WithClassification(ctx, conv.Classification)
+	ctx = llm.WithInvocationConfig(ctx, llm.InvocationConfig{
+		WorkspaceID: conv.WorkspaceID, AgentID: conv.AgentID, UserID: conv.UserID,
+		Environment:           conversationEnvironment(conv),
+		PromptVersionID:       snapshot.PromptVersionID,
+		ModelProfileVersionID: snapshot.ModelProfileVersionID,
+		GenerationConfig:      snapshot.GenerationConfig,
+		ExperimentID:          snapshot.ExperimentID,
+		ExperimentVariant:     snapshot.ExperimentVariant,
+	})
+	ctx = guard.WithRateKey(ctx, userID)
+	ctx = guard.WithWorkspaceKey(ctx, conv.WorkspaceID)
+	traceRequest := ChatStreamRequest{
+		AgentID: supervisor.AgentID, AgentVersionID: conv.AgentVersionID,
+		ConversationID: conv.ID, WorkspaceID: conv.WorkspaceID, Message: input, UserID: userID,
+	}
+	ctx, runSpan, parentSpan, started := e.startChatTrace(
+		ctx, traceRequest, conv.ID, conv.WorkspaceID, conv.AgentID, conv.AgentVersionID,
+		snapshot.PromptVersionID, snapshot.ModelProfileVersionID, snapshot.ExperimentVariant,
+	)
+	defer func() {
+		if turns != nil {
+			close(turnStop)
+			if renewErr := <-turnDone; renewErr != nil && retErr == nil {
+				retErr = fmt.Errorf("renew supervisor conversation turn: %w", renewErr)
+			}
+			if !turnFinalized {
+				releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				_ = turns.ReleaseConversationTurn(releaseCtx, conv.ID, turnToken, "active")
+				cancel()
+			}
+		}
+		cancelRun()
+		finishChatTrace(runSpan, parentSpan, answer, retErr, e.traceOptions.CaptureContent)
+	}()
+	if recorder, ok := e.platform.(interface {
+		RecordConversationTraceID(context.Context, string, string) error
+	}); ok {
+		if err := recorder.RecordConversationTraceID(ctx, conv.ID, started.TraceID); err != nil {
+			return "", nil, fmt.Errorf("record supervisor conversation trace: %w", err)
 		}
 	}
 
+	userMessage := input
+	if e.guard != nil {
+		guardCtx, guardSpan := startOperationSpan(ctx, "guard.input",
+			attribute.String("guard.hook", "on_input"),
+			attribute.String("team.role", supervisor.Role),
+		)
+		if e.traceOptions.CaptureContent {
+			guardSpan.SetAttributes(attribute.String("langfuse.observation.input", userMessage))
+		}
+		patched, guardErr := e.guard.OnInput(guardCtx, userMessage)
+		finishOperationSpan(guardCtx, guardSpan, patched, guardErr)
+		if guardErr != nil {
+			metrics.GuardBlocks.WithLabelValues("on_input").Inc()
+			metrics.InjectionsBlocked.Inc()
+			e.recordAudit(ctx, conv.ID, userID, "team_guard_blocked", guardErr.Error())
+			return "", nil, guardErr
+		}
+		userMessage = patched
+	}
+
+	plan, err := e.executionPlan(ctx)
+	if err != nil {
+		return "", nil, err
+	}
 	recorder := &teamStepRecorder{}
-	tools := make([]einotool.BaseTool, 0, len(workers))
+	agentTools := make([]einotool.BaseTool, 0, len(workers))
 	usedNames := make(map[string]int, len(workers))
 	for _, worker := range workers {
 		name := uniqueTeamToolName(worker.Role, usedNames)
-		agent := &teamMemberAgent{
+		agent := &runtimeMemberAgent{
 			name: name, description: fmt.Sprintf("调用 %s 专家 Agent 处理适合该角色的子任务", worker.Role),
-			member: worker, run: run, recorder: recorder,
+			member: worker, engine: e, workspaceID: workspaceID, userID: userID, recorder: recorder,
 		}
-		tools = append(tools, adk.NewAgentTool(ctx, agent))
+		agentTools = append(agentTools, adk.NewAgentTool(ctx, agent))
 	}
+
 	patchHandler, err := patchtoolcalls.New(ctx, nil)
 	if err != nil {
 		return "", nil, fmt.Errorf("create team tool-call middleware: %w", err)
 	}
+	policyState := &agentRunState{engine: e, workspaceID: workspaceID, conversationID: conv.ID}
 	instruction := strings.TrimSpace(snapshot.SystemPrompt) + `
 
 你是团队主管。根据用户目标拆分任务，调用最合适的专家工具。可以按需调用多个专家；收到专家结果后进行核对、综合并直接输出最终答案。`
-	agent, err := adk.NewChatModelAgent(ctx, &adk.ChatModelAgentConfig{
-		Name: "kbot_team_supervisor", Description: "Kbot team supervisor", Instruction: instruction,
+	coordinator, err := adk.NewChatModelAgent(ctx, &adk.ChatModelAgentConfig{
+		Name: "asterflow_team_supervisor", Description: "Kbot team supervisor", Instruction: instruction,
 		Model: plan.Model,
 		ToolsConfig: adk.ToolsConfig{ToolsNodeConfig: compose.ToolsNodeConfig{
-			Tools: tools, ExecuteSequentially: true,
+			Tools:               agentTools,
+			ExecuteSequentially: true,
 		}},
-		MaxIterations:       maxTeamSteps(snapshot.MaxSteps),
-		Handlers:            []adk.ChatModelAgentMiddleware{patchHandler},
+		MaxIterations:       maxStepsOf(snapshot),
+		Handlers:            []adk.ChatModelAgentMiddleware{patchHandler, &runtimePolicyHandler{state: policyState}},
 		ModelRetryConfig:    plan.Retry,
 		ModelFailoverConfig: plan.Failover,
 	})
 	if err != nil {
 		return "", nil, fmt.Errorf("create team supervisor: %w", err)
 	}
-	iterator := adk.NewRunner(ctx, adk.RunnerConfig{Agent: agent, EnableStreaming: true}).Query(ctx, teamInput)
-	answer, interrupts, err := consumeADKEvents(iterator)
+
+	iterator := adk.NewRunner(ctx, adk.RunnerConfig{Agent: coordinator, EnableStreaming: true}).Query(ctx, userMessage)
+	answer, interrupts, err := consumeADKEvents(ctx, iterator)
 	if err != nil {
-		var awaiting *AwaitingApprovalError
-		if errors.As(err, &awaiting) {
-			runStatus = "awaiting_approval"
+		var approvalErr *AwaitingApprovalError
+		if errors.As(err, &approvalErr) {
+			e.recordAudit(ctx, conv.ID, userID, "team_await_approval", err.Error())
+		} else {
+			e.recordAudit(ctx, conv.ID, userID, "team_run_failed", err.Error())
 		}
 		return "", recorder.snapshot(), err
 	}
 	if len(interrupts) > 0 {
-		runStatus = "awaiting_approval"
-		return "", recorder.snapshot(), fmt.Errorf("team member execution is awaiting approval")
-	}
-	if answer == nil || strings.TrimSpace(answer.Content) == "" {
-		return "", recorder.snapshot(), fmt.Errorf("team supervisor produced no final answer")
+		err = fmt.Errorf("team execution is awaiting approval")
+		e.recordAudit(ctx, conv.ID, userID, "team_await_approval", err.Error())
+		return "", recorder.snapshot(), err
 	}
 	if e.guard != nil {
-		decision, guardErr := e.guard.Evaluate(ctx, snapshot.WorkspaceID, "on_output", answer.Content)
+		guardCtx, guardSpan := startOperationSpan(ctx, "guard.output",
+			attribute.String("guard.hook", "on_output"),
+			attribute.String("team.role", supervisor.Role),
+		)
+		if e.traceOptions.CaptureContent {
+			guardSpan.SetAttributes(attribute.String("langfuse.observation.input", answer))
+		}
+		patched, guardErr := e.guard.OnOutput(guardCtx, answer)
+		finishOperationSpan(guardCtx, guardSpan, patched, guardErr)
 		if guardErr != nil {
-			return "", recorder.snapshot(), fmt.Errorf("evaluate team output guard: %w", guardErr)
+			metrics.GuardBlocks.WithLabelValues("on_output").Inc()
+			e.recordAudit(ctx, conv.ID, userID, "team_guard_blocked", guardErr.Error())
+			return "", recorder.snapshot(), guardErr
 		}
-		if !decision.Allowed {
-			runStatus = "blocked"
-			return "", recorder.snapshot(), fmt.Errorf("team output blocked by guard: %s", strings.Join(decision.Reasons, ", "))
-		}
-		answer.Content = decision.SanitizedText
+		answer = patched
 	}
-	if history, ok := e.platform.(ConversationMessageStore); ok {
-		if err := history.AppendMessage(ctx, workspaceID, conversation.ID, "assistant", answer.Content); err != nil {
-			return "", recorder.snapshot(), fmt.Errorf("persist supervisor assistant message: %w", err)
-		}
+	if err := e.commitConversationTurn(ctx, turns, conv.ID, turnToken, []*domain.Message{
+		{ID: util.GenerateID(), ConversationID: conv.ID, Role: "user", Content: userMessage},
+		{ID: util.GenerateID(), ConversationID: conv.ID, Role: "assistant", Content: answer},
+	}, "active"); err != nil {
+		return "", recorder.snapshot(), fmt.Errorf("save supervisor conversation turn: %w", err)
 	}
-	runStatus = "completed"
+	turnFinalized = true
+	e.recordAudit(ctx, conv.ID, userID, "team_turn", answer)
 	steps = recorder.snapshot()
-	steps = append(steps, runtimeteam.Step{
-		Role: supervisor.Role, AgentID: supervisor.AgentID, Input: teamInput, Output: answer.Content,
-	})
-	result = answer.Content
-	return result, steps, nil
+	steps = append(steps, TeamStep{Role: supervisor.Role, AgentID: supervisor.AgentID, Input: userMessage, Output: answer})
+	return answer, steps, nil
 }
 
-type teamMemberAgent struct {
-	name, description string
-	member            runtimeteam.Member
-	run               runtimeteam.MemberRunner
-	recorder          *teamStepRecorder
+func (e *Engine) prepareTeamSupervisor(
+	ctx context.Context, supervisor TeamMember, workspaceID, userID string,
+) (*domain.Conversation, *AgentSnapshot, error) {
+	var (
+		conv *domain.Conversation
+		err  error
+	)
+	if supervisor.AgentVersionID != "" {
+		conv, err = e.platform.CreateConversationWithVersion(ctx, supervisor.AgentVersionID, userID)
+	} else {
+		conv, err = e.platform.CreateConversation(ctx, supervisor.AgentID, userID)
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("resolve supervisor: %w", err)
+	}
+	if workspaceID != "" && conv.WorkspaceID != workspaceID {
+		return nil, nil, fmt.Errorf("supervisor agent not found")
+	}
+	snapshot, err := e.platform.GetAgentSnapshotByVersion(ctx, conv.AgentVersionID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("get supervisor snapshot: %w", err)
+	}
+	if err := applyConversationRuntimeConfig(snapshot, conv.RuntimeConfigJSON); err != nil {
+		return nil, nil, err
+	}
+	return conv, snapshot, nil
 }
 
-func (a *teamMemberAgent) Name(context.Context) string        { return a.name }
-func (a *teamMemberAgent) Description(context.Context) string { return a.description }
+type runtimeMemberAgent struct {
+	name, description   string
+	member              TeamMember
+	engine              *Engine
+	workspaceID, userID string
+	recorder            *teamStepRecorder
+}
 
-func (a *teamMemberAgent) Run(
+func (a *runtimeMemberAgent) Name(context.Context) string        { return a.name }
+func (a *runtimeMemberAgent) Description(context.Context) string { return a.description }
+
+func (a *runtimeMemberAgent) Run(
 	ctx context.Context, input *adk.AgentInput, _ ...adk.AgentRunOption,
 ) *adk.AsyncIterator[*adk.AgentEvent] {
 	iterator, generator := adk.NewAsyncIteratorPair[*adk.AgentEvent]()
 	go func() {
 		defer generator.Close()
 		request := lastTeamMessage(input.Messages)
-		output, err := a.run(ctx, a.member, request)
+		output, err := a.engine.Chat(ctx, ChatStreamRequest{
+			AgentID: a.member.AgentID, AgentVersionID: a.member.AgentVersionID,
+			WorkspaceID: a.workspaceID, Message: request, UserID: a.userID,
+		})
 		if err != nil {
 			generator.Send(&adk.AgentEvent{Err: err})
 			return
 		}
-		a.recorder.append(runtimeteam.Step{
-			Role: a.member.Role, AgentID: a.member.AgentID, Input: request, Output: output,
-		})
+		a.recorder.append(TeamStep{Role: a.member.Role, AgentID: a.member.AgentID, Input: request, Output: output})
 		generator.Send(adk.EventFromMessage(schema.AssistantMessage(output, nil), nil, schema.Assistant, ""))
 	}()
 	return iterator
@@ -207,19 +282,19 @@ func (a *teamMemberAgent) Run(
 
 type teamStepRecorder struct {
 	mu    sync.Mutex
-	steps []runtimeteam.Step
+	steps []TeamStep
 }
 
-func (r *teamStepRecorder) append(step runtimeteam.Step) {
+func (r *teamStepRecorder) append(step TeamStep) {
 	r.mu.Lock()
 	r.steps = append(r.steps, step)
 	r.mu.Unlock()
 }
 
-func (r *teamStepRecorder) snapshot() []runtimeteam.Step {
+func (r *teamStepRecorder) snapshot() []TeamStep {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return append([]runtimeteam.Step(nil), r.steps...)
+	return append([]TeamStep(nil), r.steps...)
 }
 
 var invalidTeamToolChar = regexp.MustCompile(`[^a-zA-Z0-9_-]+`)
@@ -237,17 +312,10 @@ func uniqueTeamToolName(role string, used map[string]int) string {
 }
 
 func lastTeamMessage(messages []*schema.Message) string {
-	for index := len(messages) - 1; index >= 0; index-- {
-		if messages[index] != nil && strings.TrimSpace(messages[index].Content) != "" {
-			return messages[index].Content
+	for i := len(messages) - 1; i >= 0; i-- {
+		if messages[i] != nil && strings.TrimSpace(messages[i].Content) != "" {
+			return messages[i].Content
 		}
 	}
 	return ""
-}
-
-func maxTeamSteps(value int) int {
-	if value <= 0 {
-		return 8
-	}
-	return value
 }

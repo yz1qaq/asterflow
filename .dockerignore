@@ -1,7 +1,12 @@
-.git
-.github
-bin
-coverage.out
+# 构建上下文瘦身:前端依赖与产物在镜像里现 build,不从本机带入。
 web/admin/node_modules
 web/admin/dist
-projects/*/bin
+.env
+.env.*
+**/*.test
+.git
+.DS_Store
+
+.runtime/
+__pycache__/
+*.pyc

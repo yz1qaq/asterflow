@@ -1,0 +1,134 @@
+name: asterflow-classroom
+x-runtime: &runtime
+  image: asterflow-classroom-app:local
+  pull_policy: never
+  restart: unless-stopped
+x-platform: &platform
+  GIN_MODE: release
+  ASTERFLOW_DATABASE_URL: postgres://asterflow:${PLATFORM_PASSWORD:?run make up}@db:5432/asterflow?sslmode=disable
+  ASTERFLOW_REDIS_URL: redis://redis:6379/0
+  ASTERFLOW_JWT_SECRET_KEY: ${JWT_SECRET:?run make up}
+  ASTERFLOW_CREDENTIAL_ENCRYPTION_KEY: ${CREDENTIAL_KEY:?run make up}
+  ASTERFLOW_SANDBOX_RUNNER_URL: http://sandbox-runner:8081
+  ASTERFLOW_SANDBOX_RUNNER_TOKEN: ${RUNNER_TOKEN:?run make up}
+  ASTERFLOW_LLM_BASE_URL: http://mock-llm:8090/v1
+  ASTERFLOW_LLM_MODEL: asterflow-classroom-mock
+  ASTERFLOW_LLM_CHEAP_MODEL: asterflow-classroom-mock
+  ASTERFLOW_LLM_API_KEY: classroom-fixture
+  ASTERFLOW_TOOL_ALLOWED_HOSTS: crossborder-sim,insurance-sim,mock-llm
+  ASTERFLOW_KB_MARKDOWN_ALLOWED_ROOTS: /scenarios
+  ASTERFLOW_S3_ENDPOINT: http://minio:9000
+  ASTERFLOW_S3_ACCESS_KEY: asterflow
+  ASTERFLOW_S3_SECRET_KEY: ${OBJECT_PASSWORD:?run make up}
+  ASTERFLOW_S3_BUCKET: asterflow
+  ASTERFLOW_ENVIRONMENT: classroom
+x-probe: &probe
+  interval: 3s
+  timeout: 3s
+  retries: 45
+x-dependencies: &dependencies
+  migrate: {condition: service_completed_successfully}
+  redis: {condition: service_healthy}
+  minio: {condition: service_healthy}
+  sandbox-runner: {condition: service_healthy}
+  mock-llm: {condition: service_healthy}
+  crossborder-sim: {condition: service_healthy}
+  insurance-sim: {condition: service_healthy}
+
+services:
+  app:
+    <<: *runtime
+    build: {context: ., dockerfile: deploy/classroom.Dockerfile, target: classroom}
+    ports: ["127.0.0.1:${ASTERFLOW_PORT:-18765}:8080"]
+    depends_on: *dependencies
+    environment:
+      <<: *platform
+      ASTERFLOW_CORS_ALLOWED_ORIGINS: http://127.0.0.1:${ASTERFLOW_PORT:-18765},http://localhost:${ASTERFLOW_PORT:-18765}
+      ASTERFLOW_AUTOSEED_ADMIN: "true"
+      ASTERFLOW_AUTOSEED_COURSE_ASSETS: "true"
+      ASTERFLOW_AUTOSEED_ADMIN_EMAIL: teacher@asterflow.local
+      ASTERFLOW_AUTOSEED_ADMIN_PASSWORD: ${TEACHER_PASSWORD:-admin12345}
+    healthcheck:
+      <<: *probe
+      test: ["CMD","wget","-q","-O","/dev/null","http://127.0.0.1:8080/readyz"]
+  worker:
+    <<: *runtime
+    command: [/app/bin/worker]
+    depends_on: *dependencies
+    environment: *platform
+  migrate:
+    image: asterflow-classroom-app:local
+    pull_policy: never
+    command: [/app/bin/migrate, -up]
+    environment: *platform
+    depends_on: {db: {condition: service_healthy}}
+  db:
+    image: pgvector/pgvector:pg16@sha256:00ba258a66dac104fd5171074a0084462a64a1369d8513f3d0a634e2f24d15bc
+    environment:
+      POSTGRES_DB: asterflow
+      POSTGRES_USER: asterflow
+      POSTGRES_PASSWORD: ${PLATFORM_PASSWORD}
+      CROSSBORDER_PASSWORD: ${CROSSBORDER_PASSWORD}
+      INSURANCE_PASSWORD: ${INSURANCE_PASSWORD}
+    volumes: [pgdata:/var/lib/postgresql/data, ./deploy/init-business.sh:/docker-entrypoint-initdb.d/10-business.sh:ro]
+    healthcheck:
+      <<: *probe
+      test: ["CMD","pg_isready","-h","127.0.0.1","-U","asterflow"]
+  redis:
+    image: redis@sha256:39353c6a2f310da333374e1290c91805d15a85def073b5090f58e4ac646d284c
+    command: [redis-server, --appendonly, "yes"]
+    volumes: [redisdata:/data]
+    healthcheck:
+      <<: *probe
+      test: ["CMD","redis-cli","ping"]
+  minio:
+    image: minio/minio:RELEASE.2024-12-18T13-15-44Z
+    command: server /data
+    environment:
+      MINIO_ROOT_USER: asterflow
+      MINIO_ROOT_PASSWORD: ${OBJECT_PASSWORD}
+    volumes: [objects:/data]
+    healthcheck:
+      <<: *probe
+      test: ["CMD","curl","-fsS","http://localhost:9000/minio/health/live"]
+  sandbox-runner:
+    image: asterflow-classroom-runner:local
+    pull_policy: never
+    build: {context: ., dockerfile: deploy/classroom.Dockerfile, target: runner}
+    environment:
+      ASTERFLOW_SANDBOX_RUNNER_ADDR: ":8081"
+      ASTERFLOW_SANDBOX_RUNNER_ID: ${COMPOSE_PROJECT_NAME:-asterflow-classroom}
+      ASTERFLOW_SANDBOX_RUNNER_TOKEN: ${RUNNER_TOKEN}
+    volumes: [/var/run/docker.sock:/var/run/docker.sock]
+    healthcheck:
+      <<: *probe
+      test: ["CMD","wget","-q","-O","/dev/null","http://127.0.0.1:8081/readyz"]
+  mock-llm:
+    <<: *runtime
+    command: [/app/bin/mockllm]
+    healthcheck:
+      <<: *probe
+      test: ["CMD","/app/bin/mockllm","healthcheck"]
+  crossborder-sim:
+    <<: *runtime
+    command: [/app/bin/crossborder]
+    depends_on: {db: {condition: service_healthy}}
+    environment:
+      SCENARIO_DATABASE_URL: postgres://crossborder:${CROSSBORDER_PASSWORD}@db:5432/crossborder?sslmode=disable
+    healthcheck:
+      <<: *probe
+      test: ["CMD","wget","-q","-O","/dev/null","http://127.0.0.1:8091/healthz"]
+  insurance-sim:
+    <<: *runtime
+    command: [/app/bin/insurance]
+    depends_on: {db: {condition: service_healthy}}
+    environment:
+      SCENARIO_DATABASE_URL: postgres://insurance:${INSURANCE_PASSWORD}@db:5432/insurance?sslmode=disable
+    healthcheck:
+      <<: *probe
+      test: ["CMD","wget","-q","-O","/dev/null","http://127.0.0.1:8092/healthz"]
+
+volumes:
+  pgdata:
+  redisdata:
+  objects:

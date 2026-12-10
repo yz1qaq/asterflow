@@ -46,7 +46,7 @@ export function ObservabilityPage() {
           <Descriptions.Item label="状态">
             {data.traces_enabled ? <Tag color="green">已启用</Tag> : <Tag>未配置</Tag>}
           </Descriptions.Item>
-          <Descriptions.Item label="OTLP Endpoint">{data.otlp_endpoint || '—(设 KBOT_OTLP_ENDPOINT 启用)'}</Descriptions.Item>
+          <Descriptions.Item label="OTLP Endpoint">{data.otlp_endpoint || '—(设 ASTERFLOW_OTLP_ENDPOINT 启用)'}</Descriptions.Item>
         </Descriptions>
 
         {data.traces_enabled ? (
@@ -75,7 +75,7 @@ export function ObservabilityPage() {
             type="info"
             showIcon
             message="链路追踪未配置"
-            description="设置 KBOT_OTLP_ENDPOINT(如指向 Langfuse / Jaeger / Tempo 的 OTLP 端点)后重启即可导出 GenAI span。"
+            description="设置 ASTERFLOW_OTLP_ENDPOINT(如指向 Langfuse / Jaeger / Tempo 的 OTLP 端点)后重启即可导出 GenAI span。"
           />
         )}
       </Card>

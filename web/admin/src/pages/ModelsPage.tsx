@@ -7,9 +7,12 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import axios from 'axios'
 import {
+  type ModelDeployment,
   createModelAccount, createModelDeployment, createModelProfile, createModelProfileVersion,
-  listModelAccounts, listModelDeployments, listModelProfiles, listModelProfileVersions,
+  getProjectModelBinding, listModelAccounts, listModelDeployments, listModelProfiles, listModelProfileVersions,
+  saveProjectModelBinding,
   rotateModelAccountAPIKey,
+  updateModelDeploymentPricing,
 } from '@/api/model'
 import { getAPIErrorMessage } from '@/api/client'
 import { useAuthStore } from '@/store/authStore'
@@ -32,6 +35,7 @@ export function ModelsPage() {
           { key: 'accounts', label: 'Provider Accounts', children: <AccountsTab /> },
           { key: 'deployments', label: 'Deployments', children: <DeploymentsTab /> },
           { key: 'profiles', label: 'Profiles', children: <ProfilesTab /> },
+		  { key: 'bindings', label: '项目绑定与限额', children: <BindingsTab /> },
         ]}
       />
     </div>
@@ -123,7 +127,9 @@ function DeploymentsTab() {
   const qc = useQueryClient()
   const workspaceId = useAuthStore((s) => s.workspaceId)
   const [open, setOpen] = useState(false)
+  const [pricingDeployment, setPricingDeployment] = useState<ModelDeployment>()
   const [form] = Form.useForm()
+  const [pricingForm] = Form.useForm()
   const accounts = useQuery({ queryKey: ['model-accounts', workspaceId], queryFn: listModelAccounts })
   const query = useQuery({ queryKey: ['model-deployments', workspaceId], queryFn: listModelDeployments })
   const create = useMutation({
@@ -132,6 +138,19 @@ function DeploymentsTab() {
       message.success('Model Deployment 已创建')
       setOpen(false)
       form.resetFields()
+      qc.invalidateQueries({ queryKey: ['model-deployments', workspaceId] })
+    },
+  })
+  const updatePricing = useMutation({
+    mutationFn: (value: {
+      input_price_per_million: number
+      output_price_per_million: number
+      cached_input_price_per_million: number
+    }) => updateModelDeploymentPricing(pricingDeployment!.id, value),
+    onSuccess: () => {
+      message.success('Deployment 计价已更新')
+      setPricingDeployment(undefined)
+      pricingForm.resetFields()
       qc.invalidateQueries({ queryKey: ['model-deployments', workspaceId] })
     },
   })
@@ -147,10 +166,26 @@ function DeploymentsTab() {
           { title: '区域', dataIndex: 'region' },
           { title: '超时(ms)', dataIndex: 'timeout_ms' },
           { title: '重试', dataIndex: 'max_retries' },
+		  { title: '输入价/百万 Token', dataIndex: 'input_price_per_million' },
+		  { title: '输出价/百万 Token', dataIndex: 'output_price_per_million' },
+          {
+            title: '操作',
+            render: (_, row) => (
+              <Button
+                type="link"
+                onClick={() => {
+                  setPricingDeployment(row)
+                  pricingForm.setFieldsValue(row)
+                }}
+              >
+                配置价格
+              </Button>
+            ),
+          },
         ]}
       />
       <Modal title="新增 Model Deployment" open={open} onCancel={() => setOpen(false)} onOk={() => form.submit()}>
-        <Form form={form} layout="vertical" initialValues={{ timeout_ms: 120000, max_retries: 0 }} onFinish={(v) => create.mutate(v)}>
+		<Form form={form} layout="vertical" initialValues={{ timeout_ms: 120000, max_retries: 0, input_price_per_million: 0, output_price_per_million: 0, cached_input_price_per_million: 0 }} onFinish={(v) => create.mutate(v)}>
           <Form.Item name="provider_account_id" label="Provider Account" rules={[{ required: true }]}>
             <Select options={(accounts.data ?? []).map((v) => ({ value: v.id, label: v.name }))} />
           </Form.Item>
@@ -165,8 +200,95 @@ function DeploymentsTab() {
               <InputNumber min={0} max={5} />
             </Form.Item>
           </Space>
+		  <Typography.Text type="secondary">价格单位与月预算保持一致，例如都使用人民币或美元。</Typography.Text>
+		  <Space wrap style={{ marginTop: 12 }}>
+			<Form.Item name="input_price_per_million" label="输入价 / 百万 Token"><InputNumber min={0} precision={6} /></Form.Item>
+			<Form.Item name="cached_input_price_per_million" label="缓存输入价 / 百万 Token"><InputNumber min={0} precision={6} /></Form.Item>
+			<Form.Item name="output_price_per_million" label="输出价 / 百万 Token"><InputNumber min={0} precision={6} /></Form.Item>
+		  </Space>
         </Form>
       </Modal>
+      <Modal
+        title={`配置计价${pricingDeployment ? ` · ${pricingDeployment.name}` : ''}`}
+        open={!!pricingDeployment}
+        onCancel={() => setPricingDeployment(undefined)}
+        onOk={() => pricingForm.submit()}
+        confirmLoading={updatePricing.isPending}
+      >
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 16 }}
+          message="价格单位需与项目月预算保持一致；保存后用于后续模型调用的实时成本结算。"
+        />
+        <Form form={pricingForm} layout="vertical" onFinish={(value) => updatePricing.mutate(value)}>
+          <Form.Item name="input_price_per_million" label="输入价 / 百万 Token" rules={[{ required: true }]}>
+            <InputNumber min={0} precision={6} style={{ width: '100%' }} />
+          </Form.Item>
+          <Form.Item name="cached_input_price_per_million" label="缓存输入价 / 百万 Token" rules={[{ required: true }]}>
+            <InputNumber min={0} precision={6} style={{ width: '100%' }} />
+          </Form.Item>
+          <Form.Item name="output_price_per_million" label="输出价 / 百万 Token" rules={[{ required: true }]}>
+            <InputNumber min={0} precision={6} style={{ width: '100%' }} />
+          </Form.Item>
+        </Form>
+      </Modal>
+    </Card>
+  )
+}
+
+function BindingsTab() {
+  const [env, setEnv] = useState('dev')
+  const [form] = Form.useForm()
+  const workspaceId = useAuthStore((s) => s.workspaceId)
+  const versions = useQuery({ queryKey: ['model-profile-versions', workspaceId], queryFn: listModelProfileVersions })
+  const profiles = useQuery({ queryKey: ['model-profiles', workspaceId], queryFn: listModelProfiles })
+  const binding = useQuery({
+    queryKey: ['model-binding', workspaceId, env],
+    queryFn: () => getProjectModelBinding(env),
+    retry: false,
+  })
+  const save = useMutation({
+    mutationFn: saveProjectModelBinding,
+    onSuccess: (value) => {
+      message.success(`${value.env} 环境模型绑定与限额已生效`)
+      binding.refetch()
+    },
+  })
+  const profileNames = new Map((profiles.data ?? []).map((profile) => [profile.id, profile.name]))
+  const options = (versions.data ?? []).map((version) => ({
+    value: version.id,
+    label: `${profileNames.get(version.profile_id) ?? version.profile_id} · v${version.version}`,
+  }))
+
+  return (
+    <Card>
+      <Alert
+        type="info"
+        showIcon
+        style={{ marginBottom: 16 }}
+        message="Gateway 会在每次 Provider 调用前原子预留 RPM、TPM 和月预算，响应后再按真实 Token usage 与 Deployment 价格结算。0 表示不限额。"
+      />
+      <Form
+        form={form}
+        layout="vertical"
+        key={`${env}-${binding.dataUpdatedAt}`}
+        initialValues={binding.data ?? { env, monthly_budget: 0, rpm_limit: 0, tpm_limit: 0 }}
+        onFinish={(value) => save.mutate({ ...value, env })}
+      >
+        <Form.Item label="运行环境">
+          <Select value={env} onChange={setEnv} options={['dev', 'staging', 'prod'].map((value) => ({ value, label: value }))} />
+        </Form.Item>
+        <Form.Item name="model_profile_version_id" label="Model Profile Version" rules={[{ required: true }]}>
+          <Select options={options} showSearch optionFilterProp="label" />
+        </Form.Item>
+        <Space wrap>
+          <Form.Item name="monthly_budget" label="月预算"><InputNumber min={0} precision={4} /></Form.Item>
+          <Form.Item name="rpm_limit" label="每分钟请求数 RPM"><InputNumber min={0} precision={0} /></Form.Item>
+          <Form.Item name="tpm_limit" label="每分钟 Token 数 TPM"><InputNumber min={0} precision={0} /></Form.Item>
+        </Space>
+        <div><Button type="primary" htmlType="submit" loading={save.isPending}>保存并生效</Button></div>
+      </Form>
     </Card>
   )
 }

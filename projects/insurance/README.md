@@ -1,17 +1,34 @@
-# 保险理赔 Agent 实战
+# 保险承保、理赔与反欺诈 Agent
 
-本项目提供一套可直接接入 Kbot 的垂直案例：
+该目录是独立 Go Module，提供车险业务模拟系统、Tool 契约、Skill、条款知识库和 Eval 样本。它通过 HTTP Tool 接入 asterflow，不导入 asterflow 或跨境电商项目的 Go 包。
 
-- `cmd/simulator` 暴露保单查询、欺诈评分、理赔决定三个 REST Tool；
-- `config/tools.json` 固定 Tool Version ID、JSON Schema 与敏感操作审批元数据；
-- `config/claim-skill.md` 固定理赔处理流程和 Tool allowlist；
-- `config/agent.json` 给出 Agent Version 快照输入；
-- `config/eval-cases.json` 用于第 20 课的版本发布门禁；
-- `internal/claim` 保留金额、保单有效性、赔付限额等确定性领域规则。
+## 本地运行
 
-运行 `make run` 启动 `:8092` 模拟器。Kbot Server 的 Tool allowlist 已包含
-`insurance-sim`，Compose 环境可以直接使用配置中的内部地址。最终决定 Tool 标记为
-敏感操作，会进入审批 checkpoint、A2UI、后台 Worker、审计链和恢复执行流程。
+```bash
+make test
+make run
+curl http://localhost:8092/healthz
+```
 
-金额、限额和风险分会拒绝 NaN、Inf 与越界值；决定写入要求幂等键和证据，重复请求
-返回同一结果，变更请求会得到冲突错误。
+初始案件：
+
+- `CLM-2026-0001`：材料完整、低风险的常规车损案件；
+- `CLM-2026-0002`：事故时间早于保单生效时间，并命中重复影像信号的高风险案件。
+
+Tool 清单位于 `config/tools.json`。赔付、支付冻结和欺诈立案均由 asterflow 人工审批后执行。
+
+## 独立课堂环境
+
+在仓库根目录执行：
+
+```bash
+make insurance-up
+make insurance-install
+make insurance-e2e
+```
+
+`insurance-install` 创建本项目专属的 Workspace、知识库、Tool、Skill、Agent 和离线 Eval。`insurance-e2e` 验证高风险案件审核、赔款冻结、A2UI 审批、Checkpoint 恢复和审计链。
+
+Compose 使用项目名 `asterflow-insurance`，数据库、Redis、Worker 和业务模拟器均与跨境电商课堂环境隔离。若开发时复用外部 PostgreSQL/Redis，请为该环境分配独立 Redis DB，避免审批恢复任务被其他 Worker 消费。
+
+默认入口为 `http://localhost:8182`，端口配置位于 `compose.env`。该环境可与跨境电商项目同时运行。

@@ -1,0 +1,48 @@
+{
+  "orders": {
+    "TTS-20260801-1001": {
+      "id": "TTS-20260801-1001",
+      "shop_id": "SHOP-US-001",
+      "market": "US",
+      "currency": "USD",
+      "amount": 129.99,
+      "status": "awaiting_shipment",
+      "fulfillment_warehouse": "WH-CN-SZ",
+      "ship_by": "2026-08-01T18:00:00Z",
+      "items": [
+        {
+          "sku": "SKU-BLACK-M-01",
+          "quantity": 1,
+          "price": 129.99
+        }
+      ],
+      "cancellation_open": true
+    }
+  },
+  "inventory": {
+    "WH-CN-SZ|SKU-BLACK-M-01": {
+      "warehouse_id": "WH-CN-SZ",
+      "sku": "SKU-BLACK-M-01",
+      "available": 0,
+      "reserved": 0
+    },
+    "WH-US-LAX|SKU-BLACK-M-01": {
+      "warehouse_id": "WH-US-LAX",
+      "sku": "SKU-BLACK-M-01",
+      "available": 18,
+      "reserved": 0
+    }
+  },
+  "statements": {
+    "STMT-2026-31": {
+      "id": "STMT-2026-31",
+      "expected_amount": 118.47,
+      "paid_amount": 106.95,
+      "currency": "USD",
+      "status": "difference_detected"
+    }
+  },
+  "transfers": {},
+  "refunds": {},
+  "reconciliations": {}
+}

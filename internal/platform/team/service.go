@@ -1,255 +1,305 @@
-// Package team stores immutable multi-Agent assembly snapshots and environment
-// promotions. Orchestration remains in runtime/team.
+// Package team 提供多 Agent Team 的不可变版本与环境指针持久化。
+// 编排算法(Supervisor / Pipeline)在 internal/runtime/team;本包只管「存团队装配 + 按 env 取快照」。
 package team
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
-	"sort"
-	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
+
+	"github.com/yz1qaq/asterflow/internal/domain"
+	"github.com/yz1qaq/asterflow/internal/util"
 )
 
+// Store 是 Team 的存储接口(memory + postgres 双实现)。
+type Store interface {
+	CreateTeam(ctx context.Context, t *domain.Team) error
+	GetTeam(ctx context.Context, teamID string) (*domain.Team, error)
+	ListTeams(ctx context.Context, workspaceID string) ([]*domain.Team, error)
+
+	CreateTeamVersion(ctx context.Context, v *domain.TeamVersion) error
+	GetTeamVersion(ctx context.Context, versionID string) (*domain.TeamVersion, error)
+	ListTeamVersions(ctx context.Context, teamID string) ([]*domain.TeamVersion, error)
+	GetTeamCurrentVersion(ctx context.Context, teamID, env string) (*domain.TeamVersion, error)
+	UpsertTeamEnv(ctx context.Context, teamID, env, versionID string) error
+}
+
+type teamBundleStore interface {
+	CreateTeamWithVersion(context.Context, *domain.Team, *domain.TeamVersion) error
+}
+
+type teamVersionBundleStore interface {
+	CreateTeamVersionAndBindDev(context.Context, *domain.TeamVersion) error
+}
+
+// AgentResolver 在建团队那一刻把成员"agent ID"解析成"当前版本 ID"以 pin 死版本。
 type AgentResolver interface {
-	ResolveVersion(ctx context.Context, workspaceID, agentID, environment string) (string, error)
+	GetAgentCurrentVersionID(ctx context.Context, agentID, env string) (string, error)
+	ValidateAgentVersion(ctx context.Context, agentID, versionID, workspaceID string) error
 }
 
-type Member struct {
-	AgentID        string `json:"agent_id"`
-	AgentVersionID string `json:"agent_version_id,omitempty"`
-	Role           string `json:"role"`
-}
-
-type Team struct {
-	ID          string    `json:"id"`
-	WorkspaceID string    `json:"workspace_id"`
-	Name        string    `json:"name"`
-	Mode        string    `json:"mode"`
-	CreatedAt   time.Time `json:"created_at"`
-}
-
-type Version struct {
-	ID           string    `json:"id"`
-	TeamID       string    `json:"team_id"`
-	Version      int       `json:"version"`
-	Members      []Member  `json:"members"`
-	Environments []string  `json:"environments"`
-	CreatedAt    time.Time `json:"created_at"`
-}
-
-type RunSpec struct {
-	Mode    string
-	Members []Member
-}
-
+// Service Team 服务。
 type Service struct {
-	mu         sync.RWMutex
-	resolver   AgentResolver
-	teams      map[string]Team
-	versions   map[string]Version
-	promotions map[string]string
-	sequence   atomic.Uint64
-	postgres   *postgresStore
+	store  Store
+	agents AgentResolver // 可为 nil(纯 store 单测)；nil 则不 pin 成员版本
 }
 
-func NewService(resolver AgentResolver) *Service {
-	return &Service{resolver: resolver, teams: make(map[string]Team), versions: make(map[string]Version), promotions: make(map[string]string)}
+// NewService 创建 Team 服务。agents 可为 nil
+// （nil ⇒ 不 pin 成员 agent 版本,成员按运行时当前版本执行,仅用于纯 store 单测）。
+func NewService(store Store, agents AgentResolver) *Service {
+	return &Service{store: store, agents: agents}
 }
 
-func (s *Service) Create(ctx context.Context, workspaceID, name, mode string, members []Member) (Team, Version, error) {
-	if err := validateAssembly(workspaceID, name, mode, members); err != nil {
-		return Team{}, Version{}, err
+// snapshot 是 team_versions.snapshot_json 的结构。
+type snapshot struct {
+	Members []domain.TeamMember `json:"members"`
+}
+
+// CreateTeamRequest 创建团队请求。
+type CreateTeamRequest struct {
+	WorkspaceID string              `json:"workspace_id"`
+	Name        string              `json:"name"`
+	Mode        string              `json:"mode"` // supervisor / pipeline
+	Members     []domain.TeamMember `json:"members"`
+}
+
+type CreateTeamVersionRequest struct {
+	Members  []domain.TeamMember `json:"members"`
+	AgentEnv string              `json:"agent_env"`
+}
+
+type TeamVersionView struct {
+	ID           string              `json:"id"`
+	TeamID       string              `json:"team_id"`
+	Version      int                 `json:"version"`
+	Members      []domain.TeamMember `json:"members"`
+	Environments []string            `json:"environments"`
+	CreatedAt    time.Time           `json:"created_at"`
+}
+
+// CreateTeam 建团队 + v1(成员快照)并绑定到 dev 环境。
+func (s *Service) CreateTeam(ctx context.Context, req CreateTeamRequest) (*domain.Team, *domain.TeamVersion, error) {
+	mode := req.Mode
+	if mode == "" {
+		mode = "supervisor"
 	}
-	pinned, err := s.pin(ctx, workspaceID, "dev", members)
+	t := &domain.Team{
+		ID:          util.GenerateID(),
+		WorkspaceID: req.WorkspaceID,
+		Name:        req.Name,
+		Mode:        mode,
+		CreatedAt:   time.Now(),
+	}
+	// pin 成员 agent 版本:建团队这一刻把每个成员的"agent ID"解析成"当前 dev 版本 ID"写死。
+	// 之后某个成员 agent 改配置/发新版,本团队快照(及它跑出来的会话)仍按旧版本执行——
+	// 与工具 pin 同一个道理,把不可变快照贯彻到多 Agent 编排(讲义 §14.6)。
+	members, err := s.pinMembers(ctx, req.WorkspaceID, req.Members, "dev")
 	if err != nil {
-		return Team{}, Version{}, err
+		return nil, nil, err
 	}
-	if s.postgres != nil {
-		return s.postgres.create(ctx, workspaceID, name, mode, pinned)
-	}
-	now := time.Now().UTC()
-	team := Team{ID: fmt.Sprintf("team-%d", s.sequence.Add(1)), WorkspaceID: workspaceID, Name: name, Mode: mode, CreatedAt: now}
-	version := Version{ID: fmt.Sprintf("team-version-%d", s.sequence.Add(1)), TeamID: team.ID, Version: 1, Members: pinned, Environments: []string{"dev"}, CreatedAt: now}
-	s.mu.Lock()
-	s.teams[team.ID] = team
-	s.versions[version.ID] = version
-	s.promotions[promotionKey(team.ID, "dev")] = version.ID
-	s.mu.Unlock()
-	return team, cloneVersion(version), nil
-}
 
-func (s *Service) List(ctx context.Context, workspaceID string) ([]Team, error) {
-	if s.postgres != nil {
-		return s.postgres.list(ctx, workspaceID)
-	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	result := make([]Team, 0)
-	for _, item := range s.teams {
-		if item.WorkspaceID == workspaceID {
-			result = append(result, item)
-		}
-	}
-	sort.Slice(result, func(i, j int) bool { return result[i].ID < result[j].ID })
-	return result, nil
-}
-
-func (s *Service) CreateVersion(ctx context.Context, workspaceID, teamID, agentEnvironment string, members []Member) (Version, error) {
-	if s.postgres != nil {
-		if err := s.postgres.validateTeam(ctx, workspaceID, teamID, members); err != nil {
-			return Version{}, err
-		}
-		pinned, err := s.pin(ctx, workspaceID, agentEnvironment, members)
-		if err != nil {
-			return Version{}, err
-		}
-		return s.postgres.createVersion(ctx, workspaceID, teamID, pinned)
-	}
-	s.mu.RLock()
-	item, ok := s.teams[teamID]
-	current := s.versionsForTeamLocked(teamID)
-	s.mu.RUnlock()
-	if !ok || item.WorkspaceID != workspaceID {
-		return Version{}, fmt.Errorf("team %s not found", teamID)
-	}
-	if err := validateMembers(item.Mode, members); err != nil {
-		return Version{}, err
-	}
-	pinned, err := s.pin(ctx, workspaceID, agentEnvironment, members)
+	snap, err := json.Marshal(snapshot{Members: members})
 	if err != nil {
-		return Version{}, err
+		return nil, nil, fmt.Errorf("marshal snapshot: %w", err)
 	}
-	version := Version{ID: fmt.Sprintf("team-version-%d", s.sequence.Add(1)), TeamID: teamID, Version: len(current) + 1, Members: pinned, Environments: []string{"dev"}, CreatedAt: time.Now().UTC()}
-	s.mu.Lock()
-	s.versions[version.ID] = version
-	s.promotions[promotionKey(teamID, "dev")] = version.ID
-	s.mu.Unlock()
-	return cloneVersion(version), nil
+	v := &domain.TeamVersion{
+		ID:           util.GenerateID(),
+		TeamID:       t.ID,
+		Version:      1,
+		SnapshotJSON: string(snap),
+		CreatedAt:    time.Now(),
+	}
+	if bundle, ok := s.store.(teamBundleStore); ok {
+		if err := bundle.CreateTeamWithVersion(ctx, t, v); err != nil {
+			return nil, nil, fmt.Errorf("create team and version: %w", err)
+		}
+		return t, v, nil
+	}
+	if err := s.store.CreateTeam(ctx, t); err != nil {
+		return nil, nil, fmt.Errorf("create team: %w", err)
+	}
+	if err := s.store.CreateTeamVersion(ctx, v); err != nil {
+		return nil, nil, fmt.Errorf("create team version: %w", err)
+	}
+	if err := s.store.UpsertTeamEnv(ctx, t.ID, "dev", v.ID); err != nil {
+		return nil, nil, fmt.Errorf("bind team dev env: %w", err)
+	}
+	return t, v, nil
 }
 
-func (s *Service) ListVersions(ctx context.Context, workspaceID, teamID string) ([]Version, error) {
-	if s.postgres != nil {
-		return s.postgres.listVersions(ctx, workspaceID, teamID)
+// CreateTeamVersion 保存新的成员快照并自动更新 dev 环境指针。
+func (s *Service) CreateTeamVersion(ctx context.Context, teamID, workspaceID string, req CreateTeamVersionRequest) (*TeamVersionView, error) {
+	t, err := s.store.GetTeam(ctx, teamID)
+	if err != nil {
+		return nil, err
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	item, ok := s.teams[teamID]
-	if !ok || item.WorkspaceID != workspaceID {
-		return nil, fmt.Errorf("team %s not found", teamID)
+	if t.WorkspaceID != workspaceID {
+		return nil, fmt.Errorf("team belongs to another workspace")
 	}
-	result := s.versionsForTeamLocked(teamID)
-	for index := range result {
-		result[index].Environments = nil
-		for _, environment := range []string{"dev", "staging", "prod"} {
-			if s.promotions[promotionKey(teamID, environment)] == result[index].ID {
-				result[index].Environments = append(result[index].Environments, environment)
+	if len(req.Members) == 0 {
+		return nil, fmt.Errorf("team members are required")
+	}
+	members, err := s.pinMembers(ctx, t.WorkspaceID, req.Members, req.AgentEnv)
+	if err != nil {
+		return nil, err
+	}
+	versions, err := s.store.ListTeamVersions(ctx, teamID)
+	if err != nil {
+		return nil, err
+	}
+	next := 1
+	if len(versions) > 0 {
+		next = versions[0].Version + 1
+	}
+	snap, err := json.Marshal(snapshot{Members: members})
+	if err != nil {
+		return nil, fmt.Errorf("marshal snapshot: %w", err)
+	}
+	v := &domain.TeamVersion{ID: util.GenerateID(), TeamID: teamID, Version: next, SnapshotJSON: string(snap), CreatedAt: time.Now()}
+	if bundle, ok := s.store.(teamVersionBundleStore); ok {
+		if err := bundle.CreateTeamVersionAndBindDev(ctx, v); err != nil {
+			return nil, fmt.Errorf("create team version and bind dev: %w", err)
+		}
+	} else {
+		if err := s.store.CreateTeamVersion(ctx, v); err != nil {
+			return nil, fmt.Errorf("create team version: %w", err)
+		}
+		if err := s.store.UpsertTeamEnv(ctx, teamID, "dev", v.ID); err != nil {
+			return nil, fmt.Errorf("bind team dev env: %w", err)
+		}
+	}
+	view := teamVersionView(v, members)
+	view.Environments = []string{"dev"}
+	return view, nil
+}
+
+func (s *Service) ListTeamVersions(ctx context.Context, teamID, workspaceID string) ([]*TeamVersionView, error) {
+	t, err := s.store.GetTeam(ctx, teamID)
+	if err != nil {
+		return nil, err
+	}
+	if t.WorkspaceID != workspaceID {
+		return nil, fmt.Errorf("team belongs to another workspace")
+	}
+	versions, err := s.store.ListTeamVersions(ctx, teamID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*TeamVersionView, 0, len(versions))
+	for _, version := range versions {
+		var snap snapshot
+		if err := json.Unmarshal([]byte(version.SnapshotJSON), &snap); err != nil {
+			return nil, fmt.Errorf("unmarshal team version %s: %w", version.ID, err)
+		}
+		out = append(out, teamVersionView(version, snap.Members))
+	}
+	for _, env := range []string{"dev", "staging", "prod"} {
+		current, currentErr := s.store.GetTeamCurrentVersion(ctx, teamID, env)
+		if currentErr != nil {
+			continue
+		}
+		for _, view := range out {
+			if view.ID == current.ID {
+				view.Environments = append(view.Environments, env)
+				break
 			}
 		}
 	}
-	return result, nil
+	return out, nil
 }
 
-func (s *Service) Promote(ctx context.Context, workspaceID, teamID, environment, versionID string) error {
-	if environment != "dev" && environment != "staging" && environment != "prod" {
-		return fmt.Errorf("environment must be dev, staging or prod")
+func (s *Service) PromoteTeamVersion(ctx context.Context, teamID, workspaceID, env, versionID string) error {
+	if env != "dev" && env != "staging" && env != "prod" {
+		return fmt.Errorf("env must be dev, staging or prod")
 	}
-	if s.postgres != nil {
-		return s.postgres.promote(ctx, workspaceID, teamID, environment, versionID)
+	t, err := s.store.GetTeam(ctx, teamID)
+	if err != nil {
+		return err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	item, ok := s.teams[teamID]
-	version, versionOK := s.versions[versionID]
-	if !ok || item.WorkspaceID != workspaceID || !versionOK || version.TeamID != teamID {
-		return fmt.Errorf("team or version not found")
+	if t.WorkspaceID != workspaceID {
+		return fmt.Errorf("team belongs to another workspace")
 	}
-	s.promotions[promotionKey(teamID, environment)] = versionID
-	return nil
+	v, err := s.store.GetTeamVersion(ctx, versionID)
+	if err != nil {
+		return err
+	}
+	if v.TeamID != teamID {
+		return fmt.Errorf("team version belongs to another team")
+	}
+	return s.store.UpsertTeamEnv(ctx, teamID, env, versionID)
 }
 
-func (s *Service) RunSpec(ctx context.Context, workspaceID, teamID, environment string) (RunSpec, error) {
-	if environment == "" {
-		environment = "dev"
+func (s *Service) pinMembers(ctx context.Context, workspaceID string, input []domain.TeamMember, env string) ([]domain.TeamMember, error) {
+	if env == "" {
+		env = "dev"
 	}
-	if s.postgres != nil {
-		return s.postgres.runSpec(ctx, workspaceID, teamID, environment)
+	members := append([]domain.TeamMember(nil), input...)
+	if s.agents == nil {
+		return members, nil
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	item, ok := s.teams[teamID]
-	versionID := s.promotions[promotionKey(teamID, environment)]
-	version, versionOK := s.versions[versionID]
-	if !ok || item.WorkspaceID != workspaceID || !versionOK {
-		return RunSpec{}, fmt.Errorf("team %s has no version in %s", teamID, environment)
-	}
-	return RunSpec{Mode: item.Mode, Members: append([]Member(nil), version.Members...)}, nil
-}
-
-func (s *Service) pin(ctx context.Context, workspaceID, environment string, members []Member) ([]Member, error) {
-	if environment == "" {
-		environment = "dev"
-	}
-	if s.resolver == nil {
-		return nil, fmt.Errorf("agent resolver is required")
-	}
-	result := append([]Member(nil), members...)
-	for index := range result {
-		versionID, err := s.resolver.ResolveVersion(ctx, workspaceID, result[index].AgentID, environment)
+	for i := range members {
+		if members[i].AgentID == "" {
+			return nil, fmt.Errorf("team member agent_id is required")
+		}
+		if err := s.agents.ValidateAgentVersion(
+			ctx, members[i].AgentID, members[i].AgentVersionID, workspaceID,
+		); err != nil {
+			return nil, fmt.Errorf("validate team member %s: %w", members[i].AgentID, err)
+		}
+		if members[i].AgentVersionID != "" {
+			continue
+		}
+		vid, err := s.agents.GetAgentCurrentVersionID(ctx, members[i].AgentID, env)
 		if err != nil {
-			return nil, fmt.Errorf("pin member %s: %w", result[index].AgentID, err)
+			return nil, fmt.Errorf("pin team member %s: %w", members[i].AgentID, err)
 		}
-		if strings.TrimSpace(versionID) == "" {
-			return nil, fmt.Errorf("pin member %s: promoted version is empty", result[index].AgentID)
-		}
-		result[index].AgentVersionID = versionID
+		members[i].AgentVersionID = vid
 	}
-	return result, nil
+	return members, nil
 }
 
-func validateAssembly(workspaceID, name, mode string, members []Member) error {
-	if strings.TrimSpace(workspaceID) == "" || strings.TrimSpace(name) == "" {
-		return fmt.Errorf("workspace and team name are required")
-	}
-	return validateMembers(mode, members)
+func teamVersionView(v *domain.TeamVersion, members []domain.TeamMember) *TeamVersionView {
+	return &TeamVersionView{ID: v.ID, TeamID: v.TeamID, Version: v.Version, Members: members, CreatedAt: v.CreatedAt}
 }
 
-func validateMembers(mode string, members []Member) error {
-	if mode != "pipeline" && mode != "supervisor" {
-		return fmt.Errorf("mode must be supervisor or pipeline")
-	}
-	if len(members) == 0 || (mode == "supervisor" && len(members) < 2) {
-		return fmt.Errorf("pipeline needs one member; supervisor needs a leader and worker")
-	}
-	roles := make(map[string]struct{}, len(members))
-	for _, member := range members {
-		if strings.TrimSpace(member.AgentID) == "" || strings.TrimSpace(member.Role) == "" {
-			return fmt.Errorf("member agent_id and role are required")
-		}
-		if _, exists := roles[member.Role]; exists {
-			return fmt.Errorf("duplicate member role %q", member.Role)
-		}
-		roles[member.Role] = struct{}{}
-	}
-	return nil
+// ListTeams 列出工作空间下的团队。
+func (s *Service) ListTeams(ctx context.Context, workspaceID string) ([]*domain.Team, error) {
+	return s.store.ListTeams(ctx, workspaceID)
 }
 
-func (s *Service) versionsForTeamLocked(teamID string) []Version {
-	result := make([]Version, 0)
-	for _, version := range s.versions {
-		if version.TeamID == teamID {
-			result = append(result, cloneVersion(version))
-		}
-	}
-	sort.Slice(result, func(i, j int) bool { return result[i].Version < result[j].Version })
-	return result
+// RunSpec 是一次团队运行需要的配置(从 env 当前版本解析)。
+type RunSpec struct {
+	Mode    string
+	Members []domain.TeamMember
 }
 
-func promotionKey(teamID, environment string) string { return teamID + ":" + environment }
+// GetRunSpec 按 team_id + env 取当前版本快照,解析出 mode + members(供 Runtime 装配 Supervisor/Pipeline)。
+func (s *Service) GetRunSpec(ctx context.Context, teamID, workspaceID, env string) (*RunSpec, error) {
+	t, err := s.store.GetTeam(ctx, teamID)
+	if err != nil {
+		return nil, fmt.Errorf("get team: %w", err)
+	}
+	if workspaceID == "" || t.WorkspaceID != workspaceID {
+		return nil, fmt.Errorf("team not found")
+	}
+	v, err := s.store.GetTeamCurrentVersion(ctx, teamID, env)
+	if err != nil {
+		return nil, fmt.Errorf("get current team version(env=%s): %w", env, err)
+	}
+	var snap snapshot
+	if v.SnapshotJSON != "" {
+		if err := json.Unmarshal([]byte(v.SnapshotJSON), &snap); err != nil {
+			return nil, fmt.Errorf("unmarshal snapshot: %w", err)
+		}
+	}
+	return &RunSpec{Mode: t.Mode, Members: snap.Members}, nil
+}
 
-func cloneVersion(version Version) Version {
-	version.Members = append([]Member(nil), version.Members...)
-	version.Environments = append([]string(nil), version.Environments...)
-	return version
+// ValidateAgentMember 校验 ad-hoc Team 成员归属。
+func (s *Service) ValidateAgentMember(ctx context.Context, workspaceID, agentID, versionID string) error {
+	if s.agents == nil {
+		return fmt.Errorf("agent resolver is not configured")
+	}
+	return s.agents.ValidateAgentVersion(ctx, agentID, versionID, workspaceID)
 }

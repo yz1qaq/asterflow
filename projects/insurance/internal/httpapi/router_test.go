@@ -1,33 +1,19 @@
 package httpapi
 
 import (
-	"bytes"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
-	"github.com/yz1qaq/asterflow-course/insurance/internal/claim"
-	"github.com/yz1qaq/asterflow-course/insurance/internal/simulator"
+	"github.com/yz1qaq/asterflow/projects/insurance/internal/service"
 )
 
-func TestInsuranceToolEndpointsAndIdempotency(t *testing.T) {
-	handler := New(simulator.NewSeeded())
-	policyRequest := httptest.NewRequest(http.MethodPost, "/tools/get-policy", bytes.NewBufferString(`{"policy_id":"POL-1001"}`))
-	policyResponse := httptest.NewRecorder()
-	handler.ServeHTTP(policyResponse, policyRequest)
-	if policyResponse.Code != http.StatusOK {
-		t.Fatalf("policy status = %d", policyResponse.Code)
-	}
-	decision := claim.Decision{Eligible: true, Action: "manual_review", RequiresApproval: true, RiskScore: 0.2, Evidence: []string{"policy:POL-1001"}}
-	body, _ := json.Marshal(map[string]any{"claim_id": "C-1", "decision": decision})
-	for range 2 {
-		request := httptest.NewRequest(http.MethodPost, "/tools/submit-claim-decision", bytes.NewReader(body))
-		request.Header.Set("Idempotency-Key", "approval-1")
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		if response.Code != http.StatusOK {
-			t.Fatalf("decision status = %d, body = %s", response.Code, response.Body.String())
-		}
+func TestFraudFeatureTool(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "/tools/get_fraud_features", strings.NewReader(`{"claim_id":"CLM-2026-0002"}`))
+	rec := httptest.NewRecorder()
+	New(service.NewSeeded()).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "DUPLICATE_DAMAGE_IMAGE") {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
 }

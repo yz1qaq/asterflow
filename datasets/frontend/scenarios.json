@@ -1,0 +1,8 @@
+[
+  {"id":"order","title":"查询电商订单","workspace":"跨境电商运营平台","tool":"get_order","input":{"order_id":"TTS-20260801-1001"},"expected":{"id":"TTS-20260801-1001","amount":129.99,"currency":"USD"}},
+  {"id":"claim","title":"读取保险理赔单","workspace":"保险理赔与反欺诈平台","tool":"get_claim","input":{"claim_id":"CLM-2026-0001"},"expected":{"id":"CLM-2026-0001","claimed_amount":6800,"currency":"CNY"}},
+  {"id":"coverage","title":"计算理赔责任","workspace":"保险理赔与反欺诈平台","tool":"evaluate_coverage","input":{"claim_id":"CLM-2026-0001"},"expected":{"eligible":true,"deductible":500,"max_payable":6300}},
+  {"id":"missing","title":"检查订单不存在","workspace":"跨境电商运营平台","tool":"get_order","input":{"order_id":"TTS-NOT-FOUND"},"expected_error":true},
+  {"id":"order-chat","mode":"chat","title":"跟踪订单会话的三个工具","workspace":"跨境电商运营平台","agent":"供应链协同 Agent","input":{"message":"订单 TTS-20260801-1001 即将超时，请诊断并给出处理方案","agent_env":"dev"},"expected_tools":["get_order","get_inventory","get_shipping_options"],"expected_text":"洛杉矶仓"},
+  {"id":"claim-chat","mode":"chat","title":"跟踪理赔会话的四个工具","workspace":"保险理赔与反欺诈平台","agent":"理赔审核 Agent","input":{"message":"审核理赔案件 CLM-2026-0001 并给出可赔金额","agent_env":"dev"},"expected_tools":["get_claim","get_policy","evaluate_coverage","get_fraud_features"],"expected_text":"6300 CNY"}
+]

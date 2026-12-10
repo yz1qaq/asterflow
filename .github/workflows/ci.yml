@@ -1,39 +1,43 @@
-name: ci
-
+name: AsterFlow classroom
 on:
   push:
+    branches: [codex/asterflow-final]
   pull_request:
-
+    branches: [codex/asterflow-final]
+  workflow_dispatch:
 permissions:
   contents: read
-
 jobs:
-  verify:
+  classroom:
     runs-on: ubuntu-latest
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
-          go-version: 1.26.6
-          cache-dependency-path: |
-            go.sum
+          go-version-file: go.mod
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: web/admin/package-lock.json
-      - name: Go tests
-        run: go test -race -count=1 ./...
-      - name: Go vet
-        run: go vet ./...
-      - name: Crossborder scenario
-        working-directory: projects/crossborder
-        run: go test -race -count=1 ./...
-      - name: Insurance scenario
-        working-directory: projects/insurance
-        run: go test -race -count=1 ./...
-      - name: Admin build
+      - run: make test
+      - run: go vet ./...
+      - run: npm ci && npm test && npm run build
         working-directory: web/admin
-        run: npm ci && npm run build
-      - name: Compose validation
-        run: docker compose --env-file .env.example -f deploy/compose.yaml config
+      - name: Rebuild course sources and patches
+        run: |
+          python3 study/build.py
+          git diff --exit-code -- study/site
+      - name: Start services and exercise both workspaces and approval
+        run: |
+          make up
+          make demo
+      - name: Check the production login page in Chrome
+        run: |
+          google-chrome --headless --no-sandbox --disable-gpu --virtual-time-budget=5000 --dump-dom http://127.0.0.1:18765/login > "$RUNNER_TEMP/asterflow-login.html"
+          grep -q 'autocomplete="username"' "$RUNNER_TEMP/asterflow-login.html"
+      - if: always()
+        run: make down

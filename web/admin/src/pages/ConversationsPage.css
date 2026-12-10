@@ -5,6 +5,13 @@
   gap: 16px;
 }
 
+.conversation-page-layout.is-transcript {
+  height: 100%;
+  min-height: 0;
+  align-items: stretch;
+  overflow: hidden;
+}
+
 .conversation-history-panel {
   position: sticky;
   top: 16px;
@@ -132,6 +139,62 @@
 
 .conversation-main-panel {
   min-width: 0;
+}
+
+.conversation-page-layout.is-transcript .conversation-history-panel {
+  position: static;
+  height: 100%;
+  min-height: 0;
+  max-height: none;
+}
+
+.conversation-page-layout.is-transcript .conversation-main-panel {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.conversation-toolbar {
+  flex: 0 0 auto;
+  margin-bottom: 16px;
+}
+
+.conversation-context-alert {
+  flex: 0 0 auto;
+  margin-bottom: 12px;
+}
+
+.conversation-transcript-card.ant-card {
+  min-height: 420px;
+  margin-bottom: 12px;
+}
+
+.conversation-page-layout.is-transcript .conversation-transcript-card.ant-card {
+  display: flex;
+  min-height: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.conversation-page-layout.is-transcript .conversation-transcript-card .ant-card-head {
+  flex: 0 0 auto;
+}
+
+.conversation-page-layout.is-transcript .conversation-transcript-card .ant-card-body {
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+}
+
+.conversation-input-bar.ant-space-compact {
+  width: 100%;
+  flex: 0 0 auto;
 }
 
 .task-composer {
@@ -422,10 +485,19 @@
     grid-template-columns: 1fr;
   }
 
+  .conversation-page-layout.is-transcript {
+    grid-template-rows: minmax(144px, 28%) minmax(0, 1fr);
+  }
+
   .conversation-history-panel {
     position: static;
     min-height: 0;
     max-height: 320px;
+  }
+
+  .conversation-page-layout.is-transcript .conversation-history-panel {
+    height: 100%;
+    max-height: none;
   }
 
   .task-composer-header {

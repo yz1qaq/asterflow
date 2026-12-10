@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#173f86" />
+    <title>AsterFlow · 课程手册</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <a class="skip" href="#content">跳到课程内容</a>
+    <header class="top">
+      <div class="identity">
+        <button id="menu" aria-label="打开课程目录" aria-expanded="false">
+          ☰</button
+        ><a class="wordmark" href="#01/flow"
+          ><i class="emblem" aria-hidden="true">✳</i>AsterFlow</a
+        ><span class="divider"></span><span>课程手册</span>
+      </div>
+      <div class="top-actions">
+        <button id="theme" aria-label="切换深浅色主题" title="切换主题">
+          ◐</button
+        ><a id="console" class="console-link" href="/"
+          >项目控制台 <span aria-hidden="true">↗</span></a
+        >
+      </div>
+    </header>
+    <div class="layout">
+      <aside id="sidebar" aria-label="课程目录">
+        <div class="side-intro">
+          <strong>学习目录</strong><span id="totals"></span>
+        </div>
+        <label class="search"
+          ><span aria-hidden="true">⌕</span
+          ><input
+            id="search"
+            type="search"
+            placeholder="搜索课程或功能"
+            aria-label="搜索课程或功能"
+          /><kbd>/</kbd></label
+        >
+        <nav id="chapters"></nav>
+        <div class="progress">
+          <div><span>自学进度</span><b id="progress-count"></b></div>
+          <progress id="progress" max="24" value="0"></progress>
+        </div>
+      </aside>
+      <main id="content" tabindex="-1" aria-busy="true">
+        <p>正在载入课程…</p>
+      </main>
+    </div>
+    <button id="shade" hidden aria-label="关闭课程目录"></button>
+    <div id="notice" class="notice" role="status"></div>
+  </body>
+</html>

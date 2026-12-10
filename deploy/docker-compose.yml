@@ -1,0 +1,230 @@
+services:
+  app:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    ports:
+      - "${ASTERFLOW_HTTP_PORT:-8080}:8080"
+    environment:
+      ASTERFLOW_ADDR: ":8080"
+      ASTERFLOW_CORS_ALLOWED_ORIGINS: ${ASTERFLOW_CORS_ALLOWED_ORIGINS:-http://localhost:8080,http://localhost:5173}
+      ASTERFLOW_DATABASE_URL: postgres://asterflow:asterflow@db:5432/asterflow?sslmode=disable
+      ASTERFLOW_REDIS_URL: redis://redis:6379/0
+      ASTERFLOW_SANDBOX_RUNNER_URL: http://sandbox-runner:8081
+      ASTERFLOW_SANDBOX_RUNNER_TOKEN: ${ASTERFLOW_SANDBOX_RUNNER_TOKEN:-asterflow-dev-sandbox-runner-token-2026-minimum-32-chars}
+      ASTERFLOW_LLM_BASE_URL: ${ASTERFLOW_LLM_BASE_URL:-https://api.deepseek.com/v1}
+      ASTERFLOW_LLM_API_KEY: ${ASTERFLOW_LLM_API_KEY:-}   # 可选旧配置回退；从 .env 读，不进镜像
+      ASTERFLOW_LLM_MODEL: ${ASTERFLOW_LLM_MODEL:-deepseek-v4-pro}
+      ASTERFLOW_LLM_CHEAP_MODEL: ${ASTERFLOW_LLM_CHEAP_MODEL:-deepseek-v4-flash}
+      ASTERFLOW_JWT_SECRET_KEY: ${ASTERFLOW_JWT_SECRET_KEY:-dev-secret-key-32-chars-minimum}
+      ASTERFLOW_CREDENTIAL_ENCRYPTION_KEY: ${ASTERFLOW_CREDENTIAL_ENCRYPTION_KEY:-dev-credential-key-minimum-32-chars}
+      ASTERFLOW_OTLP_ENDPOINT: ${ASTERFLOW_OTLP_ENDPOINT:-}
+      ASTERFLOW_OTLP_HEADERS: ${ASTERFLOW_OTLP_HEADERS:-}
+      ASTERFLOW_OTEL_SAMPLE_RATIO: ${ASTERFLOW_OTEL_SAMPLE_RATIO:-1}
+      ASTERFLOW_OTEL_CAPTURE_CONTENT: ${ASTERFLOW_OTEL_CAPTURE_CONTENT:-false}
+      ASTERFLOW_SERVICE_VERSION: ${ASTERFLOW_SERVICE_VERSION:-dev}
+      ASTERFLOW_LANGFUSE_UI_URL: ${ASTERFLOW_LANGFUSE_UI_URL:-}
+      ASTERFLOW_LANGFUSE_PROJECT_ID: ${ASTERFLOW_LANGFUSE_PROJECT_ID:-}
+      ASTERFLOW_ENVIRONMENT: ${ASTERFLOW_ENVIRONMENT:-dev}
+      # 飞书事件订阅与自动回复（留空时集成端点失败关闭）。
+      ASTERFLOW_LARK_VERIFY_TOKEN: ${ASTERFLOW_LARK_VERIFY_TOKEN:-}
+      ASTERFLOW_LARK_ENCRYPT_KEY: ${ASTERFLOW_LARK_ENCRYPT_KEY:-}
+      ASTERFLOW_LARK_APP_ID: ${ASTERFLOW_LARK_APP_ID:-}
+      ASTERFLOW_LARK_APP_SECRET: ${ASTERFLOW_LARK_APP_SECRET:-}
+      ASTERFLOW_LARK_AGENT_ID: ${ASTERFLOW_LARK_AGENT_ID:-}
+      # 对象存储（MinIO）
+      ASTERFLOW_S3_ENDPOINT: http://minio:9000
+      ASTERFLOW_S3_BUCKET: ${ASTERFLOW_S3_BUCKET:-asterflow}
+      ASTERFLOW_S3_ACCESS_KEY: ${ASTERFLOW_S3_ACCESS_KEY:-asterflow}
+      ASTERFLOW_S3_SECRET_KEY: ${ASTERFLOW_S3_SECRET_KEY:-asterflow123456}
+      # 本地 Ollama 通过 local-llm profile 按需启用;secret 分级缺少本地模型时失败关闭。
+      ASTERFLOW_OLLAMA_BASE_URL: ${ASTERFLOW_OLLAMA_BASE_URL:-}
+      ASTERFLOW_OLLAMA_MODEL: ${ASTERFLOW_OLLAMA_MODEL:-qwen2.5:7b}
+      # KB 向量化默认 local 离线,无需密钥
+      ASTERFLOW_EMBEDDER: ${ASTERFLOW_EMBEDDER:-local}
+      ASTERFLOW_EMBEDDER_DIM: ${ASTERFLOW_EMBEDDER_DIM:-1536}
+      ASTERFLOW_EMBEDDER_MODEL: ${ASTERFLOW_EMBEDDER_MODEL:-text-embedding-3-small}
+      ASTERFLOW_TOOL_ALLOWED_HOSTS: ${ASTERFLOW_TOOL_ALLOWED_HOSTS:-crossborder-sim,insurance-sim}
+      ASTERFLOW_TOOL_ALLOW_PRIVATE_NETWORK: ${ASTERFLOW_TOOL_ALLOW_PRIVATE_NETWORK:-false}
+      ASTERFLOW_KB_MARKDOWN_ALLOWED_ROOTS: ${ASTERFLOW_KB_MARKDOWN_ALLOWED_ROOTS:-/scenarios}
+      # 首启自动 seed admin（dev 默认开）
+      ASTERFLOW_AUTOSEED_ADMIN: ${ASTERFLOW_AUTOSEED_ADMIN:-true}
+      ASTERFLOW_AUTOSEED_ADMIN_EMAIL: ${ASTERFLOW_AUTOSEED_ADMIN_EMAIL:-admin@example.com}
+      ASTERFLOW_AUTOSEED_ADMIN_PASSWORD: ${ASTERFLOW_AUTOSEED_ADMIN_PASSWORD:-admin12345}
+      ASTERFLOW_AUTOSEED_COURSE_ASSETS: ${ASTERFLOW_AUTOSEED_COURSE_ASSETS:-false}
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully   # schema 先就位再起 app
+      sandbox-runner:
+        condition: service_healthy
+
+  # 独立 Sandbox 控制面：只有该服务可访问 Docker daemon。
+  # 执行容器固定禁网、只读根目录、非 root，并限制 CPU/内存/PID/超时/输出大小。
+  sandbox-runner:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.sandbox-runner
+    environment:
+      ASTERFLOW_SANDBOX_RUNNER_ADDR: ":8081"
+      ASTERFLOW_SANDBOX_RUNNER_TOKEN: ${ASTERFLOW_SANDBOX_RUNNER_TOKEN:-asterflow-dev-sandbox-runner-token-2026-minimum-32-chars}
+      ASTERFLOW_SANDBOX_PYTHON_IMAGE: ${ASTERFLOW_SANDBOX_PYTHON_IMAGE:-python:3.12.11-slim-bookworm@sha256:519591d6871b7bc437060736b9f7456b8731f1499a57e22e6c285135ae657bf7}
+      ASTERFLOW_SANDBOX_BASH_IMAGE: ${ASTERFLOW_SANDBOX_BASH_IMAGE:-busybox:1.37.0@sha256:9db7b59979c38555a39def84a31fb98b5296952f9e3afd4f6f11f05b07adfab0}
+      ASTERFLOW_SANDBOX_MEMORY_MB: ${ASTERFLOW_SANDBOX_MEMORY_MB:-256}
+      ASTERFLOW_SANDBOX_CPUS: ${ASTERFLOW_SANDBOX_CPUS:-0.5}
+      ASTERFLOW_SANDBOX_PIDS_LIMIT: ${ASTERFLOW_SANDBOX_PIDS_LIMIT:-64}
+      ASTERFLOW_SANDBOX_TMPFS_MB: ${ASTERFLOW_SANDBOX_TMPFS_MB:-64}
+      ASTERFLOW_SANDBOX_TIMEOUT: ${ASTERFLOW_SANDBOX_TIMEOUT:-30s}
+      ASTERFLOW_SANDBOX_MAX_CODE_BYTES: ${ASTERFLOW_SANDBOX_MAX_CODE_BYTES:-65536}
+      ASTERFLOW_SANDBOX_MAX_OUTPUT_BYTES: ${ASTERFLOW_SANDBOX_MAX_OUTPUT_BYTES:-1048576}
+      ASTERFLOW_SANDBOX_MAX_CONCURRENT: ${ASTERFLOW_SANDBOX_MAX_CONCURRENT:-4}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8081/readyz"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  # 迁移服务:db healthy 后跑一次 -up 即退出;app/worker 依赖其成功完成。
+  migrate:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.migrate
+    environment:
+      ASTERFLOW_DATABASE_URL: postgres://asterflow:asterflow@db:5432/asterflow?sslmode=disable
+    depends_on:
+      db:
+        condition: service_healthy
+    command: ["-up"]
+    restart: "no"
+
+  worker:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.worker
+    environment:
+      ASTERFLOW_DATABASE_URL: postgres://asterflow:asterflow@db:5432/asterflow?sslmode=disable
+      ASTERFLOW_REDIS_URL: redis://redis:6379/0
+      ASTERFLOW_SANDBOX_RUNNER_URL: http://sandbox-runner:8081
+      ASTERFLOW_SANDBOX_RUNNER_TOKEN: ${ASTERFLOW_SANDBOX_RUNNER_TOKEN:-asterflow-dev-sandbox-runner-token-2026-minimum-32-chars}
+      ASTERFLOW_LLM_BASE_URL: ${ASTERFLOW_LLM_BASE_URL:-https://api.deepseek.com/v1}
+      ASTERFLOW_LLM_API_KEY: ${ASTERFLOW_LLM_API_KEY:-}
+      ASTERFLOW_LLM_MODEL: ${ASTERFLOW_LLM_MODEL:-deepseek-v4-pro}
+      ASTERFLOW_LLM_CHEAP_MODEL: ${ASTERFLOW_LLM_CHEAP_MODEL:-deepseek-v4-flash}
+      ASTERFLOW_OLLAMA_BASE_URL: ${ASTERFLOW_OLLAMA_BASE_URL:-}
+      ASTERFLOW_OLLAMA_MODEL: ${ASTERFLOW_OLLAMA_MODEL:-qwen2.5:7b}
+      ASTERFLOW_JWT_SECRET_KEY: ${ASTERFLOW_JWT_SECRET_KEY:-dev-secret-key-32-chars-minimum}
+      ASTERFLOW_CREDENTIAL_ENCRYPTION_KEY: ${ASTERFLOW_CREDENTIAL_ENCRYPTION_KEY:-dev-credential-key-minimum-32-chars}
+      ASTERFLOW_OTLP_ENDPOINT: ${ASTERFLOW_OTLP_ENDPOINT:-}
+      ASTERFLOW_OTLP_HEADERS: ${ASTERFLOW_OTLP_HEADERS:-}
+      ASTERFLOW_OTEL_SAMPLE_RATIO: ${ASTERFLOW_OTEL_SAMPLE_RATIO:-1}
+      ASTERFLOW_OTEL_CAPTURE_CONTENT: ${ASTERFLOW_OTEL_CAPTURE_CONTENT:-false}
+      ASTERFLOW_SERVICE_VERSION: ${ASTERFLOW_SERVICE_VERSION:-dev}
+      ASTERFLOW_ENVIRONMENT: ${ASTERFLOW_ENVIRONMENT:-dev}
+      ASTERFLOW_S3_ENDPOINT: http://minio:9000
+      ASTERFLOW_S3_BUCKET: ${ASTERFLOW_S3_BUCKET:-asterflow}
+      ASTERFLOW_S3_ACCESS_KEY: ${ASTERFLOW_S3_ACCESS_KEY:-asterflow}
+      ASTERFLOW_S3_SECRET_KEY: ${ASTERFLOW_S3_SECRET_KEY:-asterflow123456}
+      ASTERFLOW_AUDIT_ARCHIVE_AFTER_MONTHS: ${ASTERFLOW_AUDIT_ARCHIVE_AFTER_MONTHS:-13}
+      # KB 向量化:必须与 app 一致(同一向量空间),否则 worker 写入的向量与 server 查询不可比。
+      ASTERFLOW_EMBEDDER: ${ASTERFLOW_EMBEDDER:-local}
+      ASTERFLOW_EMBEDDER_DIM: ${ASTERFLOW_EMBEDDER_DIM:-1536}
+      ASTERFLOW_EMBEDDER_MODEL: ${ASTERFLOW_EMBEDDER_MODEL:-text-embedding-3-small}
+      ASTERFLOW_TOOL_ALLOWED_HOSTS: ${ASTERFLOW_TOOL_ALLOWED_HOSTS:-crossborder-sim,insurance-sim}
+      ASTERFLOW_TOOL_ALLOW_PRIVATE_NETWORK: ${ASTERFLOW_TOOL_ALLOW_PRIVATE_NETWORK:-false}
+      ASTERFLOW_KB_MARKDOWN_ALLOWED_ROOTS: ${ASTERFLOW_KB_MARKDOWN_ALLOWED_ROOTS:-/scenarios}
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      sandbox-runner:
+        condition: service_healthy
+
+  db:
+    image: pgvector/pgvector:pg16@sha256:00ba258a66dac104fd5171074a0084462a64a1369d8513f3d0a634e2f24d15bc
+    environment:
+      POSTGRES_USER: asterflow
+      POSTGRES_PASSWORD: asterflow
+      POSTGRES_DB: asterflow
+    ports:
+      - "${ASTERFLOW_POSTGRES_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U asterflow"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+    volumes:
+      - asterflow_pgdata:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7-alpine@sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99
+    ports:
+      - "${ASTERFLOW_REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+    volumes:
+      - asterflow_redisdata:/data
+
+  # MinIO对象存储（大附件、审计冷存）
+  minio:
+    image: minio/minio:latest@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e
+    ports:
+      - "${ASTERFLOW_MINIO_PORT:-9000}:9000"
+      - "${ASTERFLOW_MINIO_CONSOLE_PORT:-9001}:9001"
+    environment:
+      MINIO_ROOT_USER: ${ASTERFLOW_S3_ACCESS_KEY:-asterflow}
+      MINIO_ROOT_PASSWORD: ${ASTERFLOW_S3_SECRET_KEY:-asterflow123456}
+    command: server /data --console-address ":9001"
+    volumes:
+      - asterflow_miniodata:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # 本地 Ollama：数据分级路由的本地 Provider，使用 --profile local-llm 启动。
+  ollama:
+    profiles: ["local-llm"]
+    image: ollama/ollama:latest@sha256:1685741456770df6e3cceb2a945a5f75e020f658d1701509668d6f4688f1dd3f
+    ports:
+      - "${ASTERFLOW_OLLAMA_PORT:-11434}:11434"
+    volumes:
+      - asterflow_ollama:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      retries: 6
+
+  # ollama-init：一次性拉模型，之后复用 volume 缓存。国内加速见 docs/runbook.md。
+  ollama-init:
+    profiles: ["local-llm"]
+    image: ollama/ollama:latest@sha256:1685741456770df6e3cceb2a945a5f75e020f658d1701509668d6f4688f1dd3f
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    entrypoint: ["ollama"]
+    command: ["pull", "${ASTERFLOW_OLLAMA_MODEL:-qwen2.5:7b}"]
+    restart: "no"
+
+volumes:
+  asterflow_pgdata:
+  asterflow_redisdata:
+  asterflow_miniodata:
+  asterflow_ollama:

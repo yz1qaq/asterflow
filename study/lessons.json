@@ -1,0 +1,1308 @@
+{
+  "chapters": [
+    "工程骨架与业务边界",
+    "模型与工具运行时",
+    "知识、技能与版本",
+    "持久化与人工审批",
+    "安全、观测与评测",
+    "协议集成与交付"
+  ],
+  "lessons": [
+    {
+      "id": "01",
+      "chapter": 1,
+      "title": "从会话找到运行版本",
+      "goal": "建立控制面与运行时的接口。已有会话保存 Agent 版本，后续请求能取回同一份配置。",
+      "gesture": "在「会话」继续一段历史对话",
+      "route": "POST /stream/agents/{agent_id}/chat",
+      "sample": "把一段已有会话的 conversation_id 放入下一轮请求。",
+      "check": "发布一个新版本后继续旧会话，核对它保留的 agent_version_id。",
+      "course": [
+        {
+          "label": "注入依赖",
+          "file": "internal/runtime/engine/engine.go",
+          "symbol": "New",
+          "note": "构造函数接收 Platform 和 Generator，使测试能替换数据来源与模型。"
+        },
+        {
+          "label": "解析快照",
+          "file": "internal/runtime/engine/engine.go",
+          "symbol": "ResolveSnapshot",
+          "note": "先读取 conversation，再用其中的 AgentVersionID 取快照。缺少版本或存储失败时返回错误。",
+          "parts": [
+            {
+              "match": "LoadConversation(ctx",
+              "meaning": "先用会话 ID 找回当时绑定的 Agent 版本。"
+            },
+            {
+              "match": "GetAgentSnapshotByVersion(ctx",
+              "meaning": "用已绑定的版本加载快照，同一会话在发布新版本后仍可重放。"
+            }
+          ]
+        }
+      ],
+      "flow": [
+        {
+          "label": "接收消息",
+          "file": "internal/api/streaming/sse.go",
+          "symbol": "ChatStream",
+          "note": "解析会话 ID 与输入，把登录身份和当前空间写进运行请求。"
+        },
+        {
+          "label": "选定版本",
+          "file": "internal/runtime/engine/engine.go",
+          "symbol": "ChatStream",
+          "note": "新会话从指定环境创建，续聊先校验会话归属，再按固定版本装载资源。"
+        },
+        {
+          "label": "读取配置",
+          "file": "internal/platform/agent/service.go",
+          "symbol": "GetAgentSnapshotByVersion",
+          "note": "将版本记录里的配置解析成运行快照，供模型、提示词和工具共用。"
+        }
+      ]
+    },
+    {
+      "id": "02",
+      "chapter": 1,
+      "title": "一次库存调拨能否重试",
+      "goal": "为跨仓调拨定义业务状态与幂等键。一个键绑定一份请求，重试可以取回原结果。",
+      "gesture": "批准会话中的库存调拨卡片",
+      "route": "POST /api/v1/conversations/{conversation_id}/a2ui/actions",
+      "sample": "将 SKU-BLACK-M-01 从 WH-US-LAX 调到 WH-CN-SZ，数量 2。",
+      "check": "连续提交相同业务请求后库存只变化一次。保留原键、修改数量，独立业务服务应返回 409。",
+      "course": [
+        {
+          "label": "指纹",
+          "file": "projects/crossborder/internal/service/service.go",
+          "symbol": "transferFingerprint",
+          "note": "对调入仓、调出仓、商品和数量计算摘要，区分重复提交与不同指令。"
+        },
+        {
+          "label": "扣减与入账",
+          "file": "projects/crossborder/internal/service/service.go",
+          "symbol": "CreateTransfer",
+          "note": "在同一临界区内检查可用库存、变更两个仓的余额并登记调用结果。",
+          "parts": [
+            {
+              "match": "fingerprint := transferFingerprint",
+              "meaning": "对调出仓、调入仓、SKU 和数量等业务参数生成指纹。"
+            },
+            {
+              "match": "return cached.transfer",
+              "meaning": "同一幂等键和指纹命中时返回原调拨单，库存只减少一次。"
+            }
+          ]
+        }
+      ],
+      "flow": [
+        {
+          "label": "恢复已批操作",
+          "file": "internal/runtime/engine/approval.go",
+          "symbol": "Resume",
+          "note": "Worker 领取审批执行权，定点恢复之前暂停的工具调用。"
+        },
+        {
+          "label": "占用业务状态",
+          "file": "projects/classroom/scenariodb/store.go",
+          "symbol": "ServeHTTP",
+          "note": "对写操作锁定本业务库的数据行，并核对相同动作和幂等键对应的入参。"
+        },
+        {
+          "label": "变更两个仓位",
+          "file": "projects/crossborder/internal/service/service.go",
+          "symbol": "CreateTransfer",
+          "note": "校验数量和可用库存；调出仓减少、调入仓增加。外层事务提交库存与回执后返回调拨单。"
+        }
+      ]
+    },
+    {
+      "id": "03",
+      "chapter": 1,
+      "title": "把订单查询做成 HTTP 工具",
+      "goal": "为订单、库存和调拨定义 JSON 输入、成功响应及错误状态。管理台直接试跑业务契约。",
+      "gesture": "在「Tools」试跑 get_order",
+      "route": "POST /api/v1/tools/{tool_id}/test",
+      "sample": "{\"input\":{\"order_id\":\"TTS-20260801-1001\"}}",
+      "check": "在界面的在线实验读取订单金额 129.99 USD，再换一个不存在的订单号查看错误记录。",
+      "course": [
+        {
+          "label": "绑定业务路由",
+          "file": "projects/crossborder/internal/httpapi/router.go",
+          "symbol": "New",
+          "note": "分支以 GET /orders/{orderID} 暴露读取，以 POST 接受调拨命令。最终版通过 REST 工具适配器接收 JSON 参数。",
+          "parts": [
+            {
+              "match": "svc.GetOrder",
+              "meaning": "这个分支从 GET 路径的 orderID 找订单，最终版工具适配器从 POST 的 JSON 读取 order_id。"
+            },
+            {
+              "match": "svc.CreateTransfer",
+              "meaning": "把解码后的请求交给业务服务，服务决定是否创建调拨。"
+            }
+          ]
+        },
+        {
+          "label": "解码请求",
+          "file": "projects/crossborder/internal/httpapi/router.go",
+          "symbol": "decodeJSON",
+          "note": "在调用业务逻辑前解析有大小限制的 JSON，格式错误在接入层返回。"
+        }
+      ],
+      "flow": [
+        {
+          "label": "接收试跑",
+          "file": "internal/api/v1/tool.go",
+          "symbol": "TestTool",
+          "note": "从路径读取工具 ID，验证空间，将 input 交给注册表构造的执行器。"
+        },
+        {
+          "label": "读取订单",
+          "file": "projects/crossborder/internal/service/service.go",
+          "symbol": "GetOrder",
+          "note": "业务服务从 PostgreSQL 加载的订单集合中按 ID 查找，有效订单携带金额、商品与履约仓。"
+        },
+        {
+          "label": "回写结果",
+          "file": "internal/api/v1/tool.go",
+          "symbol": "TestTool@latency :=",
+          "note": "记录输出、耗时和执行状态，管理台展示这次真实试跑的结果。"
+        }
+      ]
+    },
+    {
+      "id": "04",
+      "chapter": 1,
+      "title": "身份、角色与工作空间",
+      "goal": "认证建立用户身份，Workspace 中间件再约束资源集合与可执行操作。",
+      "gesture": "在「工作空间」查看成员",
+      "route": "GET /api/v1/workspaces/{workspace_id}/members",
+      "sample": "用课堂账号登录，再查看跨境电商运营平台的成员列表。",
+      "check": "比较管理员和 viewer 的权限。缺少有效 JWT 的成员请求应被拒绝。",
+      "course": [
+        {
+          "label": "核对身份",
+          "file": "internal/api/middleware/auth.go",
+          "symbol": "Auth",
+          "note": "从 Authorization 取出 Bearer 凭据，验证签名后把可信身份放入请求上下文。"
+        },
+        {
+          "label": "判定空间权限",
+          "file": "internal/api/middleware/auth.go",
+          "symbol": "Workspace",
+          "note": "从请求定位空间，检查成员角色与方法，后续服务沿用已核验的空间。",
+          "parts": [
+            {
+              "match": "service.WorkspaceRole",
+              "meaning": "结合当前用户与请求的空间查成员角色。"
+            },
+            {
+              "match": "context.WithValue",
+              "meaning": "把通过校验的身份信息传给后续处理函数。"
+            }
+          ]
+        }
+      ],
+      "flow": [
+        {
+          "label": "认证",
+          "file": "internal/api/middleware/auth.go",
+          "symbol": "Auth",
+          "note": "校验 JWT 并读取用户状态，身份校验失败就在这里结束。"
+        },
+        {
+          "label": "检查空间",
+          "file": "internal/api/middleware/auth.go",
+          "symbol": "Workspace",
+          "note": "解析 X-Workspace-ID 并按角色检查方法，把结果传给业务处理器。"
+        },
+        {
+          "label": "返回成员",
+          "file": "internal/api/v1/iam.go",
+          "symbol": "ListWorkspaceMembers",
+          "note": "使用路径里的空间标识与可信调用者信息查询成员，返回管理台列表。"
+        }
+      ]
+    },
+    {
+      "id": "05",
+      "chapter": 2,
+      "title": "把模型接入网关",
+      "goal": "将模型地址、凭据和模型名封装到 Eino ChatModel。最终版用有版本的模型方案挑选后端。",
+      "gesture": "在「会话」发送消息",
+      "route": "POST /stream/agents/{agent_id}/chat",
+      "sample": "在保险理赔与反欺诈平台询问 CLM-2026-0001 的理赔责任。",
+      "check": "查看方案版本绑定的部署，区分模型输入中的消息历史与工具声明。",
+      "course": [
+        {
+          "label": "构造模型",
+          "file": "internal/runtime/llm/gateway.go",
+          "symbol": "NewGateway",
+          "note": "从配置创建 Eino 兼容的聊天模型，框架初始化错误在首次请求前可见。"
+        },
+        {
+          "label": "发起生成",
+          "file": "internal/runtime/llm/gateway.go",
+          "symbol": "Generate",
+          "note": "将消息与可用工具交给 ChatModel，返回固定格式的消息或底层错误。",
+          "parts": [
+            {
+              "match": "g.model == nil",
+              "meaning": "先检查网关是否绑定模型，初始化问题在调用前返回。"
+            },
+            {
+              "match": "g.model.Generate",
+              "meaning": "把请求上下文、消息和参数交给实际选中的模型。"
+            }
+          ]
+        }
+      ],
+      "flow": [
+        {
+          "label": "解析策略",
+          "file": "internal/runtime/llm/gateway.go",
+          "symbol": "PrepareExecution",
+          "note": "读取模型方案版本与密级限制，确定本轮主备部署及可用模型。"
+        },
+        {
+          "label": "构建运行器",
+          "file": "internal/runtime/engine/agent_runtime.go",
+          "symbol": "newADKAgent",
+          "note": "把模型、系统指令和工具集装配到同一个 ADK Agent。"
+        },
+        {
+          "label": "调用模型",
+          "file": "internal/runtime/llm/gateway.go",
+          "symbol": "Generate",
+          "note": "选择模型、执行调用并登记用量。课堂由本地确定性服务提供兼容响应。"
+        }
+      ]
+    },
+    {
+      "id": "06",
+      "chapter": 2,
+      "title": "用 SSE 发送一轮对话",
+      "goal": "将一轮运行拆成有类型的事件。服务端在片段生成时发送，连接断开会把取消信号传入运行时。",
+      "gesture": "在「会话」点击发送",
+      "route": "POST /stream/agents/{agent_id}/chat",
+      "sample": "{\"message\":\"查询订单 TTS-20260801-1001\",\"agent_env\":\"dev\"}",
+      "check": "观察 started 和后续回答事件，取 started 中的 conversation_id 查询已经保存的历史。",
+      "course": [
+        {
+          "label": "消费事件",
+          "file": "internal/api/sse.go",
+          "symbol": "ServeHTTP",
+          "note": "解码输入后启动运行时，将事件逐条编码到 HTTP 响应并刷新缓冲区。",
+          "parts": [
+            {
+              "match": "h.runtime.ChatStream",
+              "meaning": "把输入转成运行时请求，回调会收到多次事件。"
+            },
+            {
+              "match": "flusher.Flush()",
+              "meaning": "将已编码的本次事件立即交给客户端。"
+            }
+          ]
+        },
+        {
+          "label": "取消传播",
+          "file": "internal/api/sse.go",
+          "symbol": "errorsIsCanceled",
+          "note": "区分调用取消与业务错误，使已断开的连接停止接收事件。"
+        }
+      ],
+      "flow": [
+        {
+          "label": "接入 HTTP",
+          "file": "internal/api/streaming/sse.go",
+          "symbol": "ChatStream",
+          "note": "将身份与输入转换为 ChatStreamRequest，设置 text/event-stream。"
+        },
+        {
+          "label": "执行一轮",
+          "file": "internal/runtime/engine/engine.go",
+          "symbol": "ChatStream",
+          "note": "装载会话和版本，运行 Agent，将回答、工具和审批事件送入 channel。"
+        },
+        {
+          "label": "写回浏览器",
+          "file": "internal/api/streaming/sse.go",
+          "symbol": "writeSSEEvent",
+          "note": "用 event 与 data 两行传递事件类型和完整 JSON，记录边界由空行结束。"
+        }
+      ]
+    },
+    {
+      "id": "07",
+      "chapter": 2,
+      "title": "工具的草稿、试跑与发布",
+      "goal": "注册表按空间保存工具版本。试跑与版本发布有独立证据，已固定的 Agent 继续使用原版本。",
+      "gesture": "在「Tools」的版本列表点击发布",
+      "route": "POST /api/v1/tools/{tool_id}/versions/{version_id}/publish",
+      "sample": "在电商工作空间打开 get_order，查看版本和最近一次试跑。",
+      "check": "区分 tool_id 与 version_id，核对没有成功试跑的候选版本能否发布。",
+      "course": [
+        {
+          "label": "登记版本",
+          "file": "internal/platform/tool/registry.go",
+          "symbol": "Register",
+          "note": "验证 Workspace、工具名和来源，为凭据生成密文并保存不可变版本。",
+          "parts": [
+            {
+              "match": "json.Unmarshal(version.InputSchema",
+              "meaning": "只有合法的 JSON 对象定义才能进入注册表。"
+            },
+            {
+              "match": "r.versions[version.ID] =",
+              "meaning": "以版本 ID 索引工具定义，后续执行可以准确取回。"
+            }
+          ]
+        },
+        {
+          "label": "按版本解析",
+          "file": "internal/platform/tool/registry.go",
+          "symbol": "Resolve",
+          "note": "运行时提交空间和版本 ID，注册表校验归属并还原允许的配置。"
+        }
+      ],
+      "flow": [
+        {
+          "label": "接收版本 ID",
+          "file": "internal/api/v1/tool.go",
+          "symbol": "PublishToolVersion",
+          "note": "先确认工具属于当前空间，再把工具与版本标识一起下传。"
+        },
+        {
+          "label": "发布门禁",
+          "file": "internal/platform/tool/service.go",
+          "symbol": "PublishToolVersion",
+          "note": "校验候选版本与试跑证据，成功后更新发布状态。"
+        },
+        {
+          "label": "会话引用",
+          "file": "internal/runtime/tooling/executor.go",
+          "symbol": "BuildByVersion",
+          "note": "后续会话使用快照固定的版本构造执行器，工具另发新版不会改写已有快照。"
+        }
+      ]
+    },
+    {
+      "id": "08",
+      "chapter": 2,
+      "title": "隔离执行代码工具",
+      "goal": "代码类工具交给独立 Runner。运行语言、资源配额、容器归属及结果回传都有明确边界。",
+      "gesture": "在「Tools」试跑 Python 代码工具",
+      "route": "POST /api/v1/tools/{tool_id}/test",
+      "sample": "{\"input\":{\"code\":\"print(6 * 7)\"}}",
+      "check": "确认成功输出 42，并区分退出码、超时与输出截断。",
+      "course": [
+        {
+          "label": "分派执行",
+          "file": "internal/runtime/tooling/executor.go",
+          "symbol": "Execute",
+          "note": "按固定来源处理参数；代码工具在运行前必须取得已配置的 SandboxRunner。",
+          "parts": [
+            {
+              "match": "e.registry.Resolve",
+              "meaning": "先按工作空间和版本解析允许调用的工具。"
+            },
+            {
+              "match": "validateArguments",
+              "meaning": "在执行前用已发布的输入定义校验这一次调用。"
+            }
+          ]
+        },
+        {
+          "label": "构造沙箱",
+          "file": "internal/runtime/sandbox/sandbox.go",
+          "symbol": "Execute",
+          "note": "按语言和限制构造隔离执行，收集输出并处理调用取消。"
+        }
+      ],
+      "flow": [
+        {
+          "label": "选择执行器",
+          "file": "internal/runtime/tooling/sandbox_exec.go",
+          "symbol": "Execute",
+          "note": "验证代码参数，调用独立 Runner 客户端，并向观察器报告执行详情。"
+        },
+        {
+          "label": "发起内部请求",
+          "file": "internal/runtime/sandbox/client.go",
+          "symbol": "Execute",
+          "note": "带内部凭据调用执行端点，以请求上下文控制等待时间。"
+        },
+        {
+          "label": "启动与回收",
+          "file": "internal/runtime/sandbox/execute.go",
+          "symbol": "Execute",
+          "note": "按受限配置创建独立容器，记录语言、退出码和截断标记，再回收资源。"
+        }
+      ]
+    },
+    {
+      "id": "09",
+      "chapter": 2,
+      "title": "ReAct 如何调用工具",
+      "goal": "ADK 循环允许模型先发出工具请求，将工具返回值作为新消息，再决定是否继续。",
+      "gesture": "在「会话」询问订单履约",
+      "route": "POST /stream/agents/{agent_id}/chat",
+      "sample": "输入 TTS-20260801-1001，观察 get_order、get_inventory 和物流查询。",
+      "check": "找到同一轮中的工具输入和工具返回，说明模型在什么时候得到库存。",
+      "course": [
+        {
+          "label": "组装 Runner",
+          "file": "internal/runtime/engine/react.go",
+          "symbol": "Run",
+          "note": "将模型、工具绑定与最大步数装入 ADK，迭代事件并向外层发送结果。",
+          "parts": [
+            {
+              "match": "adk.NewChatModelAgent",
+              "meaning": "把模型和当前可用工具交给 Eino 的 Agent。"
+            },
+            {
+              "match": "iterator.Next()",
+              "meaning": "逐个取回运行事件，驱动工具调用与回答向前执行。"
+            }
+          ]
+        },
+        {
+          "label": "执行调用",
+          "file": "internal/runtime/engine/react.go",
+          "symbol": "InvokableRun",
+          "note": "把 Eino 传来的参数交给绑定的工具版本，真实返回值重新进入模型上下文。"
+        }
+      ],
+      "flow": [
+        {
+          "label": "装载快照工具",
+          "file": "internal/runtime/engine/engine.go",
+          "symbol": "buildTools",
+          "note": "按快照里的版本 ID 装配工具，同时限制 Agent 可以访问的知识库。"
+        },
+        {
+          "label": "驱动 ADK",
+          "file": "internal/runtime/engine/agent_runtime.go",
+          "symbol": "runWithADK",
+          "note": "创建 Agent 和 Runner，消费运行事件直到本轮回答完成或中断。"
+        },
+        {
+          "label": "治理工具调用",
+          "file": "internal/runtime/engine/agent_runtime.go",
+          "symbol": "executeGovernedTool",
+          "note": "执行工具并记录指标和审计，通过工具消息把结果交还给 ADK。"
+        }
+      ]
+    },
+    {
+      "id": "10",
+      "chapter": 3,
+      "title": "知识文档的摄取流水线",
+      "goal": "Connector 读取 Markdown，服务按内容识别增量，最终版由 Worker 异步生成可检索的分块。",
+      "gesture": "在「知识库」同步 Markdown 目录",
+      "route": "POST /api/v1/kbs/{kb_id}/connectors/markdown/sync",
+      "sample": "电商示例目录 /scenarios/crossborder/knowledge。",
+      "check": "等待摄取作业完成，重复同步同一目录并核对文档数与内容哈希。",
+      "course": [
+        {
+          "label": "读入来源",
+          "file": "internal/platform/kb/service.go",
+          "symbol": "Sync",
+          "note": "检查空间与来源，枚举文档、记录处理阶段，并对文本分块。",
+          "parts": [
+            {
+              "match": "source.Scan(ctx)",
+              "meaning": "连接器扫描原始文档，得到内容和可追溯的来源。"
+            },
+            {
+              "match": "chunkText(document.Content",
+              "meaning": "把文档切成有重叠的块，为后续检索保留段落上下文。"
+            }
+          ]
+        },
+        {
+          "label": "切分文档",
+          "file": "internal/platform/kb/service.go",
+          "symbol": "chunkText",
+          "note": "按窗口与重叠长度保留相邻上下文，分块尺寸影响检索最小单位。"
+        }
+      ],
+      "flow": [
+        {
+          "label": "校验目录",
+          "file": "internal/api/v1/kb.go",
+          "symbol": "SyncConnector",
+          "note": "从已授权空间取得 KB，解码目录并调用受路径约束的同步入口。"
+        },
+        {
+          "label": "排入任务",
+          "file": "internal/platform/kb/service.go",
+          "symbol": "syncConnector",
+          "note": "按文档内容判断变化，持久化待摄取事实并投递作业。"
+        },
+        {
+          "label": "建立索引",
+          "file": "internal/runtime/retriever/pgvector.go",
+          "symbol": "Index",
+          "note": "Worker 调用索引器，嵌入文档分块后写入 PostgreSQL 供后续召回。"
+        }
+      ]
+    },
+    {
+      "id": "11",
+      "chapter": 3,
+      "title": "融合关键词与向量召回",
+      "goal": "关键词和向量通道各自产生候选，按名次融合使不同来源的分数可一起排序。",
+      "gesture": "在知识库 Playground 点击检索",
+      "route": "POST /api/v1/kbs/{kb_id}/search",
+      "sample": "在商品运营知识库检索「履约仓库存不足」，比较不同模式的来源片段。",
+      "check": "比较两路都命中的分块和只被一路命中的分块，核对返回的文档 ID 与得分。",
+      "course": [
+        {
+          "label": "组织双路检索",
+          "file": "internal/runtime/retriever/hybrid.go",
+          "symbol": "Search",
+          "note": "把关键词与向量 Searcher 放入 Eino Retriever Router，融合后截取前 k 条。",
+          "parts": [
+            {
+              "match": "router.NewRetriever",
+              "meaning": "把关键词和向量检索器登记到同一个路由。"
+            },
+            {
+              "match": "hybrid.Retrieve",
+              "meaning": "先扩大候选集，后续按最终上限返回。"
+            }
+          ]
+        },
+        {
+          "label": "适配召回接口",
+          "file": "internal/runtime/retriever/hybrid.go",
+          "symbol": "Retrieve",
+          "note": "将各搜索器结果转换成带来源和排序信息的文档，供共同的排序阶段使用。"
+        }
+      ],
+      "flow": [
+        {
+          "label": "读取查询",
+          "file": "internal/api/v1/kb.go",
+          "symbol": "Search",
+          "note": "校验空间和检索参数，将查询文本、数量与模式传给 KB 服务。"
+        },
+        {
+          "label": "选择模式",
+          "file": "internal/platform/kb/service.go",
+          "symbol": "SearchMode",
+          "note": "以 KB 配置和请求模式选择索引路径，保持检索范围在当前知识库。"
+        },
+        {
+          "label": "查询分块",
+          "file": "internal/runtime/retriever/pgvector.go",
+          "symbol": "Search",
+          "note": "将文本嵌入向量，执行范围限定的数据库检索，把文档 ID、文本、得分返回。"
+        }
+      ]
+    },
+    {
+      "id": "12",
+      "chapter": 3,
+      "title": "提示词与模型方案",
+      "goal": "提示词版本携带模板和生成配置，调用时由变量渲染出这次真正交给模型的消息。",
+      "gesture": "在「Prompts」渲染指定版本",
+      "route": "POST /api/v1/prompts/{prompt_id}/render",
+      "sample": "对商品运营 User Prompt Template 提供 market、order_id、sku 和 execution_mode。",
+      "check": "更换订单号重新渲染，确认只改变渲染结果，发布版本的模板保持可复用。",
+      "course": [
+        {
+          "label": "发布模板",
+          "file": "internal/platform/prompt/service.go",
+          "symbol": "Publish",
+          "note": "验证并编译模板后保存版本，使相同输入可以重复渲染。",
+          "parts": [
+            {
+              "match": "Option(\"missingkey=error\")",
+              "meaning": "先编译模板，将缺失变量视为错误。"
+            },
+            {
+              "match": "s.versions[version.ID] = compiled",
+              "meaning": "把编译产物存入指定版本，供渲染时按版本查找。"
+            }
+          ]
+        },
+        {
+          "label": "绑定变量",
+          "file": "internal/platform/prompt/service.go",
+          "symbol": "Render",
+          "note": "按空间和指定版本找到模板，将调用方提供的变量传给渲染器。"
+        }
+      ],
+      "flow": [
+        {
+          "label": "接收变量",
+          "file": "internal/api/v1/prompt.go",
+          "symbol": "Render",
+          "note": "解码环境与变量，检查 Prompt 所属空间并返回渲染结果。"
+        },
+        {
+          "label": "选定版本",
+          "file": "internal/platform/prompt/service.go",
+          "symbol": "Render",
+          "note": "依据环境绑定或实验选择具体版本，形成实际渲染入口。"
+        },
+        {
+          "label": "应用模板",
+          "file": "internal/platform/prompt/service.go",
+          "symbol": "RenderByVersion",
+          "note": "对已固定的版本进行模板格式化，聊天首轮据此保存实际使用的输入。"
+        }
+      ]
+    },
+    {
+      "id": "13",
+      "chapter": 3,
+      "title": "让 Skill 按需加载",
+      "goal": "先提供技能摘要，命中后再载入正文。激活 Skill 还会收窄工具、网络和知识库权限。",
+      "gesture": "在「会话」用技能名发起任务",
+      "route": "POST /stream/agents/{agent_id}/chat",
+      "sample": "/skill order_exception_recovery 诊断订单 TTS-20260801-1001",
+      "check": "比较激活前后的允许工具集合，检查声明之外的工具调用如何返回。",
+      "course": [
+        {
+          "label": "构造技能运行时",
+          "file": "internal/runtime/skillrunner/runner.go",
+          "symbol": "NewRuntime",
+          "note": "把已发布技能注册到 ADK 中间件，工具绑定还要通过运行期策略检查。",
+          "parts": [
+            {
+              "match": "DetectExplicit(userInput",
+              "meaning": "从用户输入识别显式点名的 Skill。"
+            },
+            {
+              "match": "policy.Activate(loaded.Name)",
+              "meaning": "真正加载 Skill 时激活对应权限并记录来源。"
+            }
+          ]
+        },
+        {
+          "label": "显式触发",
+          "file": "internal/runtime/skillrunner/runner.go",
+          "symbol": "DetectExplicit",
+          "note": "从用户消息识别指定技能，供后续读取正文及应用权限。"
+        }
+      ],
+      "flow": [
+        {
+          "label": "找到固定技能",
+          "file": "internal/platform/skill/service.go",
+          "symbol": "SpecsForAgent",
+          "note": "从 Agent 版本引用加载对应 Skill，组成本轮允许技能清单。"
+        },
+        {
+          "label": "选择技能",
+          "file": "internal/runtime/skillrunner/runner.go",
+          "symbol": "DetectExplicit",
+          "note": "识别显式调用，把已装配的目标技能交给上下文构建。"
+        },
+        {
+          "label": "校验权限",
+          "file": "internal/runtime/engine/agent_runtime.go",
+          "symbol": "toolPolicyError",
+          "note": "按已激活 Skill 检查工具、知识库和网络权限，再决定这次调用能否执行。"
+        }
+      ]
+    },
+    {
+      "id": "14",
+      "chapter": 3,
+      "title": "发布环境与会话快照",
+      "goal": "环境指针决定新会话用哪个版本；持续会话持有自己的版本 ID 和已保存的运行配置。",
+      "gesture": "在「Agents」提升版本后新建一段会话",
+      "route": "POST /api/v1/agents/{agent_id}/promote",
+      "sample": "将一个 Agent 版本发布到 dev，再分别打开发布前、发布后创建的两段会话。",
+      "check": "对比两个 conversation 的 agent_version_id，再分别继续一次对话。",
+      "course": [
+        {
+          "label": "提升版本",
+          "file": "internal/platform/agent/service.go",
+          "symbol": "Promote",
+          "note": "先验证版本归属，再把指定环境的指针更新为新版本。",
+          "parts": [
+            {
+              "match": "s.versions[versionID]",
+              "meaning": "先确认目标版本存在且属于当前空间和 Agent。"
+            },
+            {
+              "match": "s.promotions[promotionKey",
+              "meaning": "只移动该环境的发布指针，已有会话保留原版本。"
+            }
+          ]
+        },
+        {
+          "label": "创建会话",
+          "file": "internal/platform/agent/service.go",
+          "symbol": "CreateConversation",
+          "note": "创建时读取环境的当前版本，将实际 ID 写入会话。"
+        }
+      ],
+      "flow": [
+        {
+          "label": "更新环境",
+          "file": "internal/platform/agent/service.go",
+          "symbol": "PromoteAgentVersion",
+          "note": "校验所属 Agent 和工具等依赖，推进环境绑定。"
+        },
+        {
+          "label": "固定版本",
+          "file": "internal/platform/agent/service.go",
+          "symbol": "CreateConversationInEnv",
+          "note": "开始新会话时解析绑定，构建新会话需要的快照。"
+        },
+        {
+          "label": "保存会话",
+          "file": "internal/platform/agent/postgres_store.go",
+          "symbol": "CreateConversation",
+          "note": "将版本、用户和运行配置写入 PostgreSQL，后续请求按会话 ID 恢复。"
+        }
+      ]
+    },
+    {
+      "id": "15",
+      "chapter": 4,
+      "title": "把运行事实写入 PostgreSQL",
+      "goal": "将内存中的领域行为落到事务、表约束和带参数的查询，重启后可以读取同一份数据。",
+      "gesture": "在「Agents」保存 Agent 并查看版本",
+      "route": "POST /api/v1/agents",
+      "sample": "创建一个新 Agent 后刷新列表，打开详情查看第一版。",
+      "check": "同一工作空间重新登录后仍能读到版本；跨空间读取不能取得该资源。",
+      "course": [
+        {
+          "label": "写入 Agent",
+          "file": "internal/platform/agent/postgres_store.go",
+          "symbol": "createAgent",
+          "note": "按空间身份插入持久记录，把数据库返回的标识交回领域层。",
+          "parts": [
+            {
+              "match": "INSERT INTO agents",
+              "meaning": "将空间和 Agent 名称一起写入数据库。"
+            },
+            {
+              "match": "Scan(",
+              "meaning": "读取数据库写入后的返回字段，作为调用结果交给上层。"
+            }
+          ]
+        },
+        {
+          "label": "保存环境版本",
+          "file": "internal/platform/agent/postgres_store.go",
+          "symbol": "promote",
+          "note": "在数据库更新环境到具体 Agent 版本的绑定，约束保护其资源归属。"
+        }
+      ],
+      "flow": [
+        {
+          "label": "校验请求",
+          "file": "internal/api/v1/agent.go",
+          "symbol": "CreateAgent",
+          "note": "把作用域内的工作空间和调用者传给平台服务。"
+        },
+        {
+          "label": "准备首版",
+          "file": "internal/platform/agent/service.go",
+          "symbol": "CreateAgent",
+          "note": "构造 Agent 及首个版本的快照，交给统一存储入口。"
+        },
+        {
+          "label": "事务写入",
+          "file": "internal/platform/agent/postgres_store.go",
+          "symbol": "CreateAgentWithVersion",
+          "note": "将主记录与第一版放在同一事务；任一步失败会一起回滚。"
+        }
+      ]
+    },
+    {
+      "id": "16",
+      "chapter": 4,
+      "title": "敏感工具如何暂停",
+      "goal": "在产生业务副作用前保存审批记录和 ADK checkpoint，让本轮可以等待人工决定。",
+      "gesture": "在「会话」提交待审批的库存调拨",
+      "route": "POST /stream/agents/{agent_id}/chat",
+      "sample": "以 execute_after_approval 模式请求供应链协同 Agent 创建跨仓调拨。",
+      "check": "看到 await_approval 和审批卡后核对库存，在点击批准前库存应保持原数。",
+      "course": [
+        {
+          "label": "登记审批",
+          "file": "internal/platform/approval/service.go",
+          "symbol": "Create",
+          "note": "把会话、工具调用及原始参数关联到一条待审批记录。",
+          "parts": [
+            {
+              "match": "canonicalJSON(request.Arguments)",
+              "meaning": "规范参数 JSON，使相同内容可以稳定比较。"
+            },
+            {
+              "match": "sha256.Sum256(canonical)",
+              "meaning": "保存待批参数的摘要，供恢复时检查调用范围。"
+            }
+          ]
+        },
+        {
+          "label": "保存暂停状态",
+          "file": "internal/platform/approval/service.go",
+          "symbol": "SaveCheckpoint",
+          "note": "给同一审批绑定可恢复的状态，存储错误会让操作失败。"
+        }
+      ],
+      "flow": [
+        {
+          "label": "拦截工具",
+          "file": "internal/runtime/engine/agent_runtime.go",
+          "symbol": "interruptForApproval",
+          "note": "在敏感工具执行前创建待审批记录，标记 ADK 中的精确中断位置。"
+        },
+        {
+          "label": "持久化状态",
+          "file": "internal/platform/approval/postgres_store.go",
+          "symbol": "SaveCheckpoint",
+          "note": "保存与审批 ID 相连的检查点，后续恢复使用原始状态。"
+        },
+        {
+          "label": "呈现审批",
+          "file": "internal/runtime/engine/agent_runtime.go",
+          "symbol": "emitApprovalEvents",
+          "note": "将中断上下文塑造成审批事件和 A2UI 卡片，送回当前会话。"
+        }
+      ]
+    },
+    {
+      "id": "17",
+      "chapter": 4,
+      "title": "从审批卡恢复原调用",
+      "goal": "审批动作必须与原会话匹配。批准后 Worker 领取执行权，只恢复对应的中断。",
+      "gesture": "点击会话卡片上的「批准」",
+      "route": "POST /api/v1/conversations/{conversation_id}/a2ui/actions",
+      "sample": "先用调拨样例触发待审批卡，再批准并刷新该会话。",
+      "check": "核对审批 ID、业务单号、恢复消息与审计记录，重复点击应不能制造第二笔调拨。",
+      "course": [
+        {
+          "label": "调度恢复",
+          "file": "internal/runtime/engine/approval_worker.go",
+          "symbol": "Run",
+          "note": "后台进程监听唤醒或定时触发，在上下文有效时处理待恢复任务。",
+          "parts": [
+            {
+              "match": "time.NewTicker",
+              "meaning": "建立轮询间隔，并在退出时释放定时器。"
+            },
+            {
+              "match": "w.runBatch(ctx)",
+              "meaning": "每一轮领取已批准的工作，再按检查点继续执行。"
+            }
+          ]
+        },
+        {
+          "label": "领取批次",
+          "file": "internal/runtime/engine/approval_worker.go",
+          "symbol": "runBatch",
+          "note": "为每条可恢复审批领取执行租约，按 worker 身份处理成功或失败。"
+        }
+      ],
+      "flow": [
+        {
+          "label": "核对卡片",
+          "file": "internal/api/v1/approval.go",
+          "symbol": "A2UIAction",
+          "note": "解析卡片动作并核对会话、审批、动作类型与权限。"
+        },
+        {
+          "label": "投递任务",
+          "file": "internal/api/v1/approval.go",
+          "symbol": "resolveKnown",
+          "note": "将 pending 改为批准或拒绝。批准时用审批 ID 作为 Asynq 任务的去重键。"
+        },
+        {
+          "label": "定点续跑",
+          "file": "internal/runtime/engine/approval.go",
+          "symbol": "Resume",
+          "note": "读取持久化检查点并取得执行租约，恢复完成后记录结果与审计。"
+        }
+      ]
+    },
+    {
+      "id": "18",
+      "chapter": 5,
+      "title": "在运行路径上执行护栏",
+      "goal": "按工作空间配置规则，把输入、模型调用、工具调用和输出纳入可中断的策略检查。",
+      "gesture": "在「护栏」设置规则后发送消息",
+      "route": "POST /stream/agents/{agent_id}/chat",
+      "sample": "在演示空间启用一条测试关键词规则，分别发送命中与未命中的输入。",
+      "check": "命中阻断规则后检查响应和审计，确认请求在到达后续调用之前被拦截。",
+      "course": [
+        {
+          "label": "执行动态规则",
+          "file": "internal/runtime/guard/service.go",
+          "symbol": "Evaluate",
+          "note": "按空间和 hook 选择规则，逐项决定放行、修改或阻断。",
+          "parts": [
+            {
+              "match": "s.consumeQuota",
+              "meaning": "先在当前空间扣减本次模型调用额度。"
+            },
+            {
+              "match": "s.defaults.Evaluate",
+              "meaning": "再把输入交给默认策略检查，累计允许或拦截的原因。"
+            }
+          ]
+        },
+        {
+          "label": "执行额度检查",
+          "file": "internal/runtime/guard/service.go",
+          "symbol": "consumeQuota",
+          "note": "对空间计量，判断本次请求是否仍在配置的配额内。"
+        }
+      ],
+      "flow": [
+        {
+          "label": "进入输入检查",
+          "file": "internal/runtime/guard/guard.go",
+          "symbol": "OnInput",
+          "note": "将用户文本放入 on_input 阶段，允许规则修改后续看到的文本。"
+        },
+        {
+          "label": "遍历策略",
+          "file": "internal/runtime/guard/guard.go",
+          "symbol": "Run",
+          "note": "取固定规则及工作空间的动态规则，累积修改或立即返回阻断。"
+        },
+        {
+          "label": "匹配工作空间规则",
+          "file": "internal/runtime/guard/config_rule.go",
+          "symbol": "Check",
+          "note": "把匹配条件和规则动作转换成带原因的执行决定。"
+        }
+      ]
+    },
+    {
+      "id": "19",
+      "chapter": 5,
+      "title": "追踪一次执行的证据",
+      "goal": "把模型和工具的执行放入可关联的 Trace，同时把关键业务事实写入审计存储。",
+      "gesture": "在「审计」按会话查看调用记录",
+      "route": "GET /api/v1/audit/logs?conversation_id={id}",
+      "sample": "取已完成会话的 conversation_id 查看审计。启用观测扩展后，可从会话打开同一次 Trace。",
+      "check": "对齐会话、工具和审批标识。课程分支含链式哈希验证，发行版采用分区审计和归档。",
+      "course": [
+        {
+          "label": "追加证据",
+          "file": "internal/platform/audit/ledger.go",
+          "symbol": "Append",
+          "note": "将当前事件与前一个摘要关联，以追加顺序形成可以重新验证的链。",
+          "parts": [
+            {
+              "match": "event.PreviousHash =",
+              "meaning": "将本次事件连接到同一工作空间的前一个摘要。"
+            },
+            {
+              "match": "eventHash(event)",
+              "meaning": "计算当前事件的摘要，重放时可检查链的完整性。"
+            }
+          ]
+        },
+        {
+          "label": "验证链",
+          "file": "internal/platform/audit/ledger.go",
+          "symbol": "verifyEvents",
+          "note": "顺序重新计算哈希并对照前驱，数据或顺序被改动时检测不一致。"
+        }
+      ],
+      "flow": [
+        {
+          "label": "接收查询",
+          "file": "internal/api/v1/audit.go",
+          "symbol": "Logs",
+          "note": "从认证上下文取得空间与过滤条件，限定能读取的审计事实。"
+        },
+        {
+          "label": "传递过滤条件",
+          "file": "internal/platform/audit/audit.go",
+          "symbol": "Query",
+          "note": "服务将已限定空间和会话的过滤器交给当前配置的审计存储。"
+        },
+        {
+          "label": "读取审计",
+          "file": "internal/platform/audit/postgres_store.go",
+          "symbol": "Query",
+          "note": "按空间和可选的会话、动作等条件从数据库查询记录。"
+        }
+      ]
+    },
+    {
+      "id": "20",
+      "chapter": 5,
+      "title": "用评测样本决定能否发布",
+      "goal": "将用例输入、预期输出和工具使用要求交给 Judge，保留逐例结果和总体报告。",
+      "gesture": "在「评测」对候选 Agent 版本运行数据集",
+      "route": "POST /api/v1/eval/runs",
+      "sample": "选择电商或保险 golden 数据集，固定一个 Agent 版本和 Judge 模式。",
+      "check": "比较含预期关键字和缺少关键字的用例，检查逐例得分、总分和门禁退出结果。",
+      "course": [
+        {
+          "label": "逐例判分",
+          "file": "internal/platform/eval/service.go",
+          "symbol": "RunWithJudge",
+          "note": "运行每个用例并交给评判器，将回答、失败原因与评分归入报告。",
+          "parts": [
+            {
+              "match": "agent.Run(ctx",
+              "meaning": "以样本输入实际运行被测 Agent，取得输出和执行信息。"
+            },
+            {
+              "match": "judge.Score(ctx",
+              "meaning": "将参考输出和实际回答交给评判器，按样本生成分数。"
+            }
+          ]
+        },
+        {
+          "label": "检查阈值",
+          "file": "internal/platform/eval/service.go",
+          "symbol": "Gate",
+          "note": "以整体通过率与调用方阈值比较，未达标时返回可识别的门禁错误。"
+        }
+      ],
+      "flow": [
+        {
+          "label": "锁定被评版本",
+          "file": "internal/api/v1/eval.go",
+          "symbol": "Run",
+          "note": "验证数据集的工作空间和被评版本，再启动本次运行。"
+        },
+        {
+          "label": "执行用例",
+          "file": "internal/platform/eval/service.go",
+          "symbol": "Run",
+          "note": "调用被评 Agent 并按选定 Judge 计算各维成绩，写入报告。"
+        },
+        {
+          "label": "查看历史",
+          "file": "internal/api/v1/eval.go",
+          "symbol": "ListRuns",
+          "note": "另一次查询可以读取相同数据集的持久化运行结果，供发布前核对。"
+        }
+      ]
+    },
+    {
+      "id": "21",
+      "chapter": 6,
+      "title": "通过 A2A 调用外部物流 Agent",
+      "goal": "先获取 AgentCard，选择兼容的接口，再以带消息 ID 的请求调用远端 Agent。",
+      "gesture": "在「Tools」试跑已配置的 A2A 工具",
+      "route": "POST /api/v1/tools/{tool_id}/test",
+      "sample": "先在课程分支运行本地物流实验；发行版中为可达的远端 Agent 配置 card_url。",
+      "check": "对照 AgentCard、SendMessage 和物流响应，观察不兼容的接口如何返回错误。",
+      "course": [
+        {
+          "label": "发现接口",
+          "file": "internal/runtime/tooling/a2a.go",
+          "symbol": "fetchCard",
+          "note": "向预先配置的地址读取 AgentCard，获得远端声明的候选接口。"
+        },
+        {
+          "label": "发送消息",
+          "file": "internal/runtime/tooling/a2a.go",
+          "symbol": "Send",
+          "note": "选择 JSON-RPC 接口，核对目标后发送文本与固定的 Agent 版本标识。",
+          "parts": [
+            {
+              "match": "c.fetchCard(ctx)",
+              "meaning": "读取外部 Agent 声明的入口和能力。"
+            },
+            {
+              "match": "sameOrigin(",
+              "meaning": "确认发现的调用地址与卡片来源一致，再提交请求。"
+            }
+          ]
+        }
+      ],
+      "flow": [
+        {
+          "label": "解析工具配置",
+          "file": "internal/runtime/tooling/executor.go",
+          "symbol": "buildExecutor",
+          "note": "根据来源类型构造 A2A 执行器，出站访问沿用平台的端点策略。"
+        },
+        {
+          "label": "选择远端接口",
+          "file": "internal/runtime/tooling/a2a.go",
+          "symbol": "fetchCard",
+          "note": "读取 AgentCard，检查可用接口和协议版本。"
+        },
+        {
+          "label": "执行并返回",
+          "file": "internal/runtime/tooling/a2a.go",
+          "symbol": "Execute",
+          "note": "发送消息并解析远端任务或消息结果，把它作为本地工具输出。"
+        }
+      ]
+    },
+    {
+      "id": "22",
+      "chapter": 6,
+      "title": "把飞书消息接入 Agent",
+      "goal": "把渠道事件转换为平台消息，保留外部用户与会话的对应关系，并将回答送回原渠道。",
+      "gesture": "在飞书向已配置的机器人发消息",
+      "route": "POST /integrations/lark/events",
+      "sample": "课程分支提供长连接实验；发行版入口接收飞书事件回调，回复由 Worker 处理。",
+      "check": "运行本地渠道测试，核对重复事件只处理一次。验证外部租户需要自己的应用凭据。",
+      "course": [
+        {
+          "label": "构造渠道会话",
+          "file": "internal/integration/dialogue.go",
+          "symbol": "NewDialogue",
+          "note": "绑定当前空间、Agent 与运行环境，构造消息可以进入的对话服务。"
+        },
+        {
+          "label": "生成回复",
+          "file": "internal/integration/dialogue.go",
+          "symbol": "Respond",
+          "note": "解析可信身份、定位或创建会话，并把这条外部消息交给 Runtime。",
+          "parts": [
+            {
+              "match": "sha256.Sum256(identity)",
+              "meaning": "把租户、用户及渠道标识映射成稳定的内部会话主体。"
+            },
+            {
+              "match": "ResolveConversation(ctx",
+              "meaning": "根据主体与固定的 Agent 映射恢复或建立会话。"
+            }
+          ]
+        }
+      ],
+      "flow": [
+        {
+          "label": "接收入站事件",
+          "file": "internal/api/v1/integration.go",
+          "symbol": "LarkEvents",
+          "note": "校验配置，处理订阅验证与事件签名，将有效消息交给渠道适配器。"
+        },
+        {
+          "label": "提取会话消息",
+          "file": "internal/integration/lark/lark.go",
+          "symbol": "Translate",
+          "note": "解析事件的用户、会话与正文，将飞书字段映射成平台消息。"
+        },
+        {
+          "label": "排队回复",
+          "file": "internal/infrastructure/jobs/jobs.go",
+          "symbol": "EnqueueLarkReply",
+          "note": "把回复数据交给 Asynq，Worker 使用平台配置发送并按任务状态重试。"
+        }
+      ]
+    },
+    {
+      "id": "23",
+      "chapter": 6,
+      "title": "装配控制台、服务与依赖",
+      "goal": "用容器组装教学终态。就绪检查让调用方看见数据库、缓存和 Runner 是否能接收工作。",
+      "gesture": "在「可观测」查看服务就绪状态",
+      "route": "GET /readyz",
+      "sample": "启动完成后打开控制台，再访问 /readyz 和 /metrics。",
+      "check": "停用某个测试依赖时检查就绪与存活的区别；日常学习环境保持单独的数据卷。",
+      "course": [
+        {
+          "label": "服务装配",
+          "file": "cmd/server/main.go",
+          "symbol": "main",
+          "note": "建立控制面、运行时和 HTTP 路由，按该快照的环境变量选择依赖。",
+          "parts": [
+            {
+              "match": "postgresinfra.Open",
+              "meaning": "启动阶段建立数据库连接，后续服务共用连接池。"
+            },
+            {
+              "match": "llm.NewGateway",
+              "meaning": "装配模型网关，为运行时提供统一的模型入口。"
+            }
+          ]
+        },
+        {
+          "label": "接入请求",
+          "file": "internal/api/router.go",
+          "symbol": "NewRouter",
+          "note": "将已装配的服务加入 API 路由表，Compose 通过探针对外判断状态。"
+        }
+      ],
+      "flow": [
+        {
+          "label": "组装依赖",
+          "file": "cmd/server/main.go",
+          "symbol": "main@SetReadiness",
+          "note": "把真实依赖的检测函数装入 API，启动时将 Admin 构建产物与服务一同交付。"
+        },
+        {
+          "label": "检查依赖",
+          "file": "internal/api/router.go",
+          "symbol": "ready",
+          "note": "对每种依赖执行有总超时的检测，失败回报服务名。"
+        },
+        {
+          "label": "接收流量",
+          "file": "internal/api/router.go",
+          "symbol": "Routes@r.GET(\"/readyz\"",
+          "note": "Gin 把就绪路径交给同一个检查入口，Docker 使用它判断平台能否接收请求。"
+        }
+      ]
+    },
+    {
+      "id": "24",
+      "chapter": 6,
+      "title": "运行 AsterFlow 完整发行版",
+      "goal": "把两个业务库、模型替身、预置资产、Worker、Runner、React 管理台和课程手册一起交付。",
+      "gesture": "在课程的「在线实验」查询订单或理赔单",
+      "route": "POST /api/v1/tools/{tool_id}/test",
+      "sample": "订单 TTS-20260801-1001 或理赔单 CLM-2026-0001。替换输入可验证失败路径。",
+      "check": "运行 make smoke 验证真实空间、样例数据和会话。重启后再查相同业务记录。",
+      "course": [
+        {
+          "label": "接入层",
+          "file": "internal/api/router.go",
+          "symbol": "Routes",
+          "note": "Gin 路由将课程静态资源、产品控制台、认证 API 和流式入口装入同一个服务。"
+        },
+        {
+          "label": "持久化业务",
+          "file": "projects/classroom/scenariodb/store.go",
+          "symbol": "ServeHTTP",
+          "note": "每个业务服务独占数据库，事务把状态变化与幂等回执一起提交。",
+          "parts": [
+            {
+              "match": "FOR UPDATE",
+              "meaning": "写命令先锁住业务状态，防止两个调拨同时修改同一份库存。"
+            },
+            {
+              "match": "INSERT INTO command_receipts",
+              "meaning": "把幂等回执与新状态放在同一事务里，重试时可以重放结果。"
+            }
+          ]
+        }
+      ],
+      "flow": [
+        {
+          "label": "提交样例",
+          "file": "internal/api/v1/tool.go",
+          "symbol": "TestTool",
+          "note": "网页以当前身份和工作空间试跑指定工具，将可编辑的 JSON 输入传入后端。"
+        },
+        {
+          "label": "查询业务库",
+          "file": "projects/classroom/scenariodb/store.go",
+          "symbol": "ServeHTTP@SELECT data FROM scenario_state",
+          "note": "业务进程在自己的 PostgreSQL 事务里读取预置记录，领域函数返回订单或理赔数据。"
+        },
+        {
+          "label": "保存试跑证据",
+          "file": "internal/api/v1/tool.go",
+          "symbol": "TestTool@latency :=",
+          "note": "成功和业务错误都形成试跑记录；网页展示返回的 status、output 或 error。"
+        }
+      ]
+    }
+  ]
+}

@@ -2,93 +2,103 @@ package sandbox
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 )
 
-type fakeBackend struct {
-	result Result
-	err    error
-	ready  error
+type backendStub struct {
+	calls      int
+	language   string
+	code       string
+	result     Result
+	executeErr error
+	checkErr   error
+	ctxErr     error
 }
 
-func (f fakeBackend) Execute(_ context.Context, language, code string) (Result, error) {
-	if language != "python" || code != "print(42)" {
-		return Result{}, errors.New("unexpected input")
-	}
-	return f.result, f.err
+func (b *backendStub) Execute(ctx context.Context, language, code string) (Result, error) {
+	b.calls++
+	b.language, b.code, b.ctxErr = language, code, ctx.Err()
+	return b.result, b.executeErr
 }
 
-func (f fakeBackend) Check(context.Context) error { return f.ready }
+func (b *backendStub) Check(context.Context) error { return b.checkErr }
 
-func TestHTTPClientCallsAuthenticatedRunner(t *testing.T) {
-	server := httptest.NewServer(NewHandler(fakeBackend{result: Result{
-		ExecutionID: "exec-1", Stdout: "42\n", ExitCode: 0,
-	}}, "test-token"))
-	defer server.Close()
-	client, err := NewClient(server.URL, "test-token")
-	if err != nil {
-		t.Fatal(err)
+func TestRunnerHTTP(t *testing.T) {
+	const token = "fixture-only-runner-token"
+	const input = `{"language":"python","code":"print(6 * 7)"}`
+	backend := &backendStub{result: Result{ExecutionID: "fixture-1", Stdout: "42\n", ExitCode: 0}}
+	handler := NewHandler(backend, token)
+	send := func(method, path, authorization, body string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(method, path, strings.NewReader(body))
+		request.Header.Set("Authorization", authorization)
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, request)
+		return recorder
 	}
-	output, err := client.Run(context.Background(), "python", "print(42)")
-	if err != nil {
-		t.Fatal(err)
+	if response := send(http.MethodGet, "/healthz", "", ""); response.Code != http.StatusOK {
+		t.Fatalf("health returned %d", response.Code)
 	}
-	if output != "42\n" {
-		t.Fatalf("output = %q", output)
+	for _, tc := range []struct {
+		name, method, authorization, body string
+		want                              int
+	}{
+		{"wrong method", http.MethodGet, "Bearer " + token, input, http.StatusMethodNotAllowed},
+		{"missing token", http.MethodPost, "", input, http.StatusUnauthorized},
+		{"wrong token", http.MethodPost, "Bearer another-token", input, http.StatusUnauthorized},
+		{"null request", http.MethodPost, "Bearer " + token, "null", http.StatusBadRequest},
+		{"unknown field", http.MethodPost, "Bearer " + token, `{"code":"print(42)","extra":true}`, http.StatusBadRequest},
+		{"two objects", http.MethodPost, "Bearer " + token, input + "{}", http.StatusBadRequest},
+		{"too large", http.MethodPost, "Bearer " + token, input + strings.Repeat(" ", maxRequestBytes), http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response := send(tc.method, executionsPath, tc.authorization, tc.body)
+			if response.Code != tc.want || backend.calls != 0 {
+				t.Fatalf("status=%d, backend calls=%d, want status=%d and no execution", response.Code, backend.calls, tc.want)
+			}
+		})
 	}
-	if err := client.Check(context.Background()); err != nil {
-		t.Fatalf("check: %v", err)
-	}
-}
 
-func TestHTTPClientRejectsWrongToken(t *testing.T) {
-	server := httptest.NewServer(NewHandler(fakeBackend{}, "test-token"))
-	defer server.Close()
-	client, err := NewClient(server.URL, "wrong-token")
-	if err != nil {
-		t.Fatal(err)
+	if response := send(http.MethodGet, "/readyz", "", ""); response.Code != http.StatusOK {
+		t.Fatalf("ready returned %d", response.Code)
 	}
-	if _, err := client.Run(context.Background(), "python", "print(42)"); err == nil {
-		t.Fatal("expected unauthorized error")
+	backend.checkErr = errors.New("fixture image unavailable")
+	if response := send(http.MethodGet, "/readyz", "", ""); response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("unavailable readiness returned %d", response.Code)
 	}
-}
 
-func TestHTTPClientPreservesExecutionResultOnFailure(t *testing.T) {
-	want := Result{ExecutionID: "exec-2", Stderr: "boom", ExitCode: 1}
-	server := httptest.NewServer(NewHandler(fakeBackend{result: want, err: errors.New("execution failed")}, "test-token"))
-	defer server.Close()
-	client, err := NewClient(server.URL, "test-token")
-	if err != nil {
-		t.Fatal(err)
+	checkExecution := func(wantStatus int, wantError string) {
+		t.Helper()
+		response := send(http.MethodPost, executionsPath, "Bearer "+token, input)
+		var got ExecuteResponse
+		if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil ||
+			response.Code != wantStatus || got.Result != backend.result || got.Error != wantError {
+			t.Fatalf("status=%d response=%+v err=%v", response.Code, got, err)
+		}
 	}
-	got, err := client.Execute(context.Background(), "python", "print(42)")
-	if err == nil || err.Error() != "execution failed" {
-		t.Fatalf("error = %v", err)
+	checkExecution(http.StatusOK, "")
+	if backend.calls != 1 || backend.language != "python" || backend.code != "print(6 * 7)" {
+		t.Fatalf("wrong handoff: %+v", backend)
 	}
-	if got.ExecutionID != want.ExecutionID || got.ExitCode != want.ExitCode || got.Stderr != want.Stderr {
-		t.Fatalf("result = %#v", got)
-	}
-}
+	backend.result = Result{ExecutionID: "fixture-2", Stderr: "invalid expression", ExitCode: 1}
+	backend.executeErr = errors.New("execution failed")
+	checkExecution(http.StatusOK, "execution failed")
 
-func TestRunnerReturns429WhenCapacityIsFull(t *testing.T) {
-	server := httptest.NewServer(NewHandler(fakeBackend{err: ErrCapacity}, "test-token"))
-	defer server.Close()
-	request, err := http.NewRequest(http.MethodPost, server.URL+executionsPath, strings.NewReader(`{"language":"python","code":"print(42)"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Authorization", "Bearer test-token")
-	request.Header.Set("Content-Type", "application/json")
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusTooManyRequests || response.Header.Get("Retry-After") == "" {
-		t.Fatalf("status = %d, Retry-After = %q", response.StatusCode, response.Header.Get("Retry-After"))
+	backend.result = Result{}
+	backend.executeErr = fmt.Errorf("fixture: %w", ErrCapacity)
+	checkExecution(http.StatusTooManyRequests, backend.executeErr.Error())
+
+	request := httptest.NewRequest(http.MethodPost, executionsPath, strings.NewReader(input))
+	request.Header.Set("Authorization", "Bearer "+token)
+	ctx, cancel := context.WithCancel(request.Context())
+	cancel()
+	handler.ServeHTTP(httptest.NewRecorder(), request.WithContext(ctx))
+	if !errors.Is(backend.ctxErr, context.Canceled) {
+		t.Fatalf("execution backend lost request cancellation: %v", backend.ctxErr)
 	}
 }

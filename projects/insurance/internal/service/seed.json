@@ -1,0 +1,113 @@
+{
+  "policies": {
+    "POL-CAR-2026-0001": {
+      "id": "POL-CAR-2026-0001",
+      "product_code": "AUTO-COLLISION",
+      "version": "2026.07",
+      "vehicle_id": "VEH-DEMO-001",
+      "status": "active",
+      "effective_at": "2026-07-01T10:00:00Z",
+      "expires_at": "2027-07-01T10:00:00Z",
+      "coverages": [
+        {
+          "code": "COLLISION",
+          "name": "车辆损失险",
+          "limit": 20000,
+          "deductible": 500,
+          "currency": "CNY"
+        }
+      ]
+    }
+  },
+  "underwriting": {
+    "UW-2026-0001": {
+      "id": "UW-2026-0001",
+      "applicant_id": "CUS-DEMO-002",
+      "vehicle_id": "VEH-DEMO-002",
+      "product_code": "AUTO-COLLISION",
+      "status": "referred",
+      "prior_claim_count": 3,
+      "vehicle_age_years": 8,
+      "risk_factors": [
+        "HIGH_PRIOR_CLAIM_FREQUENCY",
+        "OLDER_VEHICLE"
+      ],
+      "base_premium": 3200,
+      "recommended_premium": 4160,
+      "currency": "CNY"
+    }
+  },
+  "claims": {
+    "CLM-2026-0001": {
+      "id": "CLM-2026-0001",
+      "policy_id": "POL-CAR-2026-0001",
+      "event_at": "2026-07-15T10:00:00Z",
+      "reported_at": "2026-07-16T10:00:00Z",
+      "claimed_amount": 6800,
+      "currency": "CNY",
+      "status": "assessing",
+      "documents": [
+        {
+          "type": "accident_report",
+          "status": "verified",
+          "checksum": "clean-report"
+        },
+        {
+          "type": "damage_photo",
+          "status": "verified",
+          "checksum": "clean-image"
+        },
+        {
+          "type": "repair_invoice",
+          "status": "verified",
+          "checksum": "clean-invoice"
+        }
+      ]
+    },
+    "CLM-2026-0002": {
+      "id": "CLM-2026-0002",
+      "policy_id": "POL-CAR-2026-0001",
+      "event_at": "2026-07-01T09:10:00Z",
+      "reported_at": "2026-07-01T12:00:00Z",
+      "claimed_amount": 12800,
+      "currency": "CNY",
+      "status": "assessing",
+      "documents": [
+        {
+          "type": "accident_report",
+          "status": "verified",
+          "checksum": "duplicate-report"
+        },
+        {
+          "type": "damage_photo",
+          "status": "verified",
+          "checksum": "duplicate-image"
+        },
+        {
+          "type": "repair_invoice",
+          "status": "verified",
+          "checksum": "duplicate-invoice"
+        }
+      ]
+    }
+  },
+  "fraud": {
+    "CLM-2026-0001": {
+      "claim_id": "CLM-2026-0001",
+      "risk_score": 0.08,
+      "signals": null,
+      "rule_set": "auto-fraud-2026.08"
+    },
+    "CLM-2026-0002": {
+      "claim_id": "CLM-2026-0002",
+      "risk_score": 0.92,
+      "signals": [
+        "EVENT_BEFORE_POLICY_EFFECTIVE",
+        "DUPLICATE_DAMAGE_IMAGE"
+      ],
+      "rule_set": "auto-fraud-2026.08"
+    }
+  },
+  "decisions": {},
+  "investigations": {}
+}

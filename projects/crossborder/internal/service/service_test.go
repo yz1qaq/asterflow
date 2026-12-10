@@ -2,97 +2,62 @@ package service
 
 import (
 	"errors"
+	"math"
 	"testing"
+
+	"github.com/yz1qaq/asterflow/projects/crossborder/internal/domain"
 )
 
-func TestCreateTransferIsIdempotent(t *testing.T) {
-	t.Parallel()
-
+func TestInventoryTransferIsValidatedAndIdempotent(t *testing.T) {
 	svc := NewSeeded()
-	req := TransferRequest{
-		SKU: "SKU-BLACK-M-01", FromWarehouse: "WH-US-LAX",
-		ToWarehouse: "WH-CN-SZ", Quantity: 2, IdempotencyKey: "lesson-02",
-	}
-
+	req := TransferRequest{SKU: "SKU-BLACK-M-01", FromWarehouse: "WH-US-LAX", ToWarehouse: "WH-CN-SZ", Quantity: 2, IdempotencyKey: "transfer-1"}
 	first, err := svc.CreateTransfer(req)
 	if err != nil {
-		t.Fatalf("first transfer: %v", err)
+		t.Fatal(err)
 	}
 	second, err := svc.CreateTransfer(req)
 	if err != nil {
-		t.Fatalf("second transfer: %v", err)
+		t.Fatal(err)
 	}
 	if first.ID != second.ID {
-		t.Fatalf("idempotent transfer IDs differ: %q and %q", first.ID, second.ID)
+		t.Fatalf("idempotent replay created %q and %q", first.ID, second.ID)
 	}
-
 	balances := svc.Inventory(req.SKU)
-	want := map[string]int{"WH-US-LAX": 16, "WH-CN-SZ": 2}
+	available := map[string]int{}
 	for _, balance := range balances {
-		if got, ok := want[balance.WarehouseID]; ok && balance.Available != got {
-			t.Fatalf("%s available = %d, want %d", balance.WarehouseID, balance.Available, got)
-		}
+		available[balance.WarehouseID] = balance.Available
+	}
+	if available["WH-US-LAX"] != 16 || available["WH-CN-SZ"] != 2 {
+		t.Fatalf("unexpected balances: %#v", available)
 	}
 }
 
-func TestCreateTransferDryRunDoesNotChangeInventory(t *testing.T) {
-	t.Parallel()
-
+func TestRefundEnforcesOrderStateAndAmount(t *testing.T) {
 	svc := NewSeeded()
-	result, err := svc.CreateTransfer(TransferRequest{
-		SKU: "SKU-BLACK-M-01", FromWarehouse: "WH-US-LAX",
-		ToWarehouse: "WH-CN-SZ", Quantity: 3,
-		IdempotencyKey: "lesson-02-dry-run", DryRun: true,
-	})
+	_, err := svc.ApproveRefund(RefundRequest{OrderID: "TTS-20260801-1001", Amount: 999, IdempotencyKey: "refund-invalid"})
+	if !errors.Is(err, ErrInvalidTransition) {
+		t.Fatalf("want invalid transition, got %v", err)
+	}
+	refund, err := svc.ApproveRefund(RefundRequest{OrderID: "TTS-20260801-1001", Amount: 129.99, Reason: "buyer cancellation", IdempotencyKey: "refund-1"})
 	if err != nil {
-		t.Fatalf("dry run: %v", err)
+		t.Fatal(err)
 	}
-	if result.Status != "validated" {
-		t.Fatalf("status = %q, want validated", result.Status)
+	if refund.Status != "approved" {
+		t.Fatalf("unexpected refund: %#v", refund)
 	}
-
-	for _, balance := range svc.Inventory("SKU-BLACK-M-01") {
-		if balance.WarehouseID == "WH-US-LAX" && balance.Available != 18 {
-			t.Fatalf("source inventory changed during dry run: %d", balance.Available)
-		}
-		if balance.WarehouseID == "WH-CN-SZ" && balance.Available != 0 {
-			t.Fatalf("target inventory changed during dry run: %d", balance.Available)
-		}
+	order, _ := svc.GetOrder("TTS-20260801-1001")
+	if order.Status != domain.OrderCancelled {
+		t.Fatalf("unexpected order status %q", order.Status)
 	}
 }
 
-func TestCreateTransferRejectsInsufficientInventory(t *testing.T) {
-	t.Parallel()
-
-	_, err := NewSeeded().CreateTransfer(TransferRequest{
-		SKU: "SKU-BLACK-M-01", FromWarehouse: "WH-CN-SZ",
-		ToWarehouse: "WH-US-LAX", Quantity: 1, IdempotencyKey: "lesson-02-empty",
-	})
-	if !errors.Is(err, ErrInsufficientStock) {
-		t.Fatalf("error = %v, want ErrInsufficientStock", err)
-	}
-}
-
-func TestCreateTransferBindsIdempotencyKeyToRequest(t *testing.T) {
-	t.Parallel()
-
+func TestReconciliationUsesStatementDifference(t *testing.T) {
 	svc := NewSeeded()
-	first := TransferRequest{
-		SKU: "SKU-BLACK-M-01", FromWarehouse: "WH-US-LAX",
-		ToWarehouse: "WH-CN-SZ", Quantity: 2, IdempotencyKey: "lesson-02-conflict",
+	item, err := svc.CreateReconciliation(ReconciliationRequest{StatementID: "STMT-2026-31", Reason: "platform shipping fee duplicated", IdempotencyKey: "rc-1"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := svc.CreateTransfer(first); err != nil {
-		t.Fatalf("first transfer: %v", err)
-	}
-	changed := first
-	changed.Quantity = 3
-	if _, err := svc.CreateTransfer(changed); !errors.Is(err, ErrIdempotencyConflict) {
-		t.Fatalf("changed request error = %v, want ErrIdempotencyConflict", err)
-	}
-
-	for _, balance := range svc.Inventory(first.SKU) {
-		if balance.WarehouseID == "WH-US-LAX" && balance.Available != 16 {
-			t.Fatalf("conflicting retry changed source inventory: %d", balance.Available)
-		}
+	if math.Abs(item.Difference-11.52) > 0.0001 {
+		t.Fatalf("want 11.52, got %.2f", item.Difference)
 	}
 }

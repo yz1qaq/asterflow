@@ -1,0 +1,43 @@
+services:
+  app:
+    environment:
+      ASTERFLOW_LLM_BASE_URL: http://crossborder-sim:8091/v1
+      ASTERFLOW_LLM_API_KEY: crossborder-course-key
+      ASTERFLOW_LLM_MODEL: crossborder-agent-mock
+      ASTERFLOW_LLM_CHEAP_MODEL: crossborder-agent-mock
+      ASTERFLOW_OLLAMA_BASE_URL: ""
+      ASTERFLOW_AUTOSEED_ADMIN: "true"
+      ASTERFLOW_AUTOSEED_ADMIN_EMAIL: admin@example.com
+      ASTERFLOW_AUTOSEED_ADMIN_PASSWORD: admin12345
+    volumes:
+      - ${PWD}/projects/crossborder/knowledge:/scenarios/crossborder/knowledge:ro
+    depends_on:
+      crossborder-sim:
+        condition: service_healthy
+
+  worker:
+    environment:
+      ASTERFLOW_LLM_BASE_URL: http://crossborder-sim:8091/v1
+      ASTERFLOW_LLM_API_KEY: crossborder-course-key
+      ASTERFLOW_LLM_MODEL: crossborder-agent-mock
+      ASTERFLOW_LLM_CHEAP_MODEL: crossborder-agent-mock
+      ASTERFLOW_OLLAMA_BASE_URL: ""
+    volumes:
+      - ${PWD}/projects/crossborder/knowledge:/scenarios/crossborder/knowledge:ro
+    depends_on:
+      crossborder-sim:
+        condition: service_healthy
+
+  crossborder-sim:
+    build:
+      context: ..
+      dockerfile: projects/crossborder/Dockerfile
+    ports:
+      - "${CROSSBORDER_PORT:-8091}:8091"
+    environment:
+      CROSSBORDER_ADDR: ":8091"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8091/healthz"]
+      interval: 3s
+      timeout: 2s
+      retries: 10

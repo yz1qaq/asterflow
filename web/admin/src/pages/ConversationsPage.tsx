@@ -248,8 +248,10 @@ export function ConversationsPage() {
     queryFn: getObservability,
   })
 
-  const traceURL = latestTraceId && observability?.langfuse_ui_url && observability.langfuse_project_id
-    ? `${observability.langfuse_ui_url.replace(/\/$/, '')}/project/${encodeURIComponent(observability.langfuse_project_id)}/traces/${latestTraceId}`
+  const langfuseURL = observability?.langfuse_ui_url && observability.langfuse_project_id && conversationId
+    ? latestTraceId
+      ? `${observability.langfuse_ui_url.replace(/\/$/, '')}/project/${encodeURIComponent(observability.langfuse_project_id)}/traces/${latestTraceId}`
+      : `${observability.langfuse_ui_url.replace(/\/$/, '')}/project/${encodeURIComponent(observability.langfuse_project_id)}/sessions/${encodeURIComponent(conversationId.replace(/-/g, '').toLowerCase())}`
     : undefined
   const activeApproval = Object.values(surfaces).find((surface) => {
     const status = String(surface.dataModel.status ?? '')
@@ -274,7 +276,7 @@ export function ConversationsPage() {
 
   function handleStreamEvent(event: AgentStreamEvent, assistantTurnId: string, userTurnId: string) {
     switch (event.type) {
-      case 'run_started': {
+      case 'started': {
         const started = event.data as RunStarted
         setConversationId(started.conversation_id)
         setPinnedVersionId(started.agent_version_id)
@@ -297,16 +299,16 @@ export function ConversationsPage() {
             : [...current, { kind: 'turn', id: assistantTurnId, role: 'assistant', content: event.text ?? '' }]
         })
         break
-      case 'tool_started':
+      case 'tool_call':
         addRuntimeEvent(event.type, `调用工具 ${event.text ?? ''}`)
         break
-      case 'tool_finished':
+      case 'tool_result':
         addRuntimeEvent(event.type, `工具 ${String(event.data ?? '')} 已返回`)
         break
       case 'skill_trigger':
         addRuntimeEvent(event.type, `触发技能 ${event.text ?? ''}`)
         break
-      case 'approval_requested':
+      case 'await_approval':
         addRuntimeEvent(event.type, `等待审批 ${event.text?.slice(0, 8) ?? ''}`)
         break
       case 'a2ui': {
@@ -320,11 +322,9 @@ export function ConversationsPage() {
         }
         break
       }
-      case 'error': {
-		const detail = event.data as { message?: string } | undefined
-        throw new Error(event.text || detail?.message || 'Agent 执行失败')
-	  }
-      case 'run_finished': {
+      case 'error':
+        throw new Error(event.text || 'Agent 执行失败')
+      case 'done': {
         const finished = event.data as RunFinished | undefined
         addRuntimeEvent(
           event.type,
@@ -389,20 +389,35 @@ export function ConversationsPage() {
   async function restoreConversation(id: string) {
     try {
       const detail = await getConversation(id)
+      let restoredSurfaces: A2UISurfaces = {}
+      const restoredSurfaceItems = (detail.a2ui_surfaces ?? []).flatMap((history) => {
+        restoredSurfaces = history.messages.reduce(applyA2UIMessage, restoredSurfaces)
+        const surfaceId = history.messages.find((item) => item.createSurface)?.createSurface?.surfaceId
+        return surfaceId ? [{
+          timestamp: history.created_at,
+          item: { kind: 'surface' as const, id: `surface-${surfaceId}`, surfaceId },
+        }] : []
+      })
+      const restoredTurnItems = detail.messages
+        .filter((item) => item.role === 'user' || item.role === 'assistant')
+        .map((item, index) => ({
+          timestamp: item.created_at ?? '',
+          item: {
+            kind: 'turn' as const,
+            id: item.id ?? `history-${index}`,
+            role: item.role as 'user' | 'assistant',
+            content: item.content,
+          },
+        }))
       setAgentId(detail.conversation.agent_id)
       setConversationId(detail.conversation.id)
       setPinnedVersionId(detail.conversation.agent_version_id)
-      setLatestTraceId(undefined)
+      setLatestTraceId(detail.trace_id || undefined)
       setEvents([])
-      setSurfaces({})
-      setItems(detail.messages
-        .filter((item) => item.role === 'user' || item.role === 'assistant')
-        .map((item, index) => ({
-          kind: 'turn' as const,
-          id: item.id ?? `history-${index}`,
-          role: item.role as 'user' | 'assistant',
-          content: item.content,
-        })))
+      setSurfaces(restoredSurfaces)
+      setItems([...restoredTurnItems, ...restoredSurfaceItems]
+        .sort((left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp))
+        .map(({ item }) => item))
       message.success('已恢复历史会话，可继续多轮对话')
     } catch (error) {
       message.error(error instanceof Error ? error.message : '读取历史会话失败')
@@ -461,7 +476,7 @@ export function ConversationsPage() {
   }
 
   return (
-    <div className="conversation-page-layout">
+    <div className={`conversation-page-layout${!taskComposerVisible ? ' is-transcript' : ''}`}>
       <aside className="conversation-history-panel">
         <header className="conversation-history-header">
           <div>
@@ -538,7 +553,7 @@ export function ConversationsPage() {
       </aside>
 
       <main className="conversation-main-panel">
-      <Space style={{ marginBottom: 16 }} wrap>
+      <Space className="conversation-toolbar" wrap>
         <Typography.Text strong>会话 Playground</Typography.Text>
         <Tag>Admin 内部演示</Tag>
         <Select
@@ -558,17 +573,18 @@ export function ConversationsPage() {
         <Button onClick={resetConversation} disabled={items.length === 0}>新会话</Button>
         {conversationId && <Tag color="blue">Conversation {conversationId.slice(0, 8)}</Tag>}
         {pinnedVersionId && <Tag color="purple">Agent Version {pinnedVersionId.slice(0, 8)}</Tag>}
-        {latestTraceId && (
-          traceURL
-            ? <Button type="link" href={traceURL} target="_blank" icon={<LinkOutlined />}>Langfuse Trace {latestTraceId.slice(0, 8)}</Button>
-            : <Tag>Trace {latestTraceId.slice(0, 8)}</Tag>
+        {langfuseURL && (
+          <Button type="link" href={langfuseURL} target="_blank" icon={<LinkOutlined />}>
+            {latestTraceId ? `Langfuse Trace ${latestTraceId.slice(0, 8)}` : `Langfuse Session ${conversationId?.slice(0, 8)}`}
+          </Button>
         )}
+        {latestTraceId && !langfuseURL && <Tag>Trace {latestTraceId.slice(0, 8)}</Tag>}
       </Space>
 
       <Alert
+        className="conversation-context-alert"
         type="info"
         showIcon
-        style={{ marginBottom: 12 }}
         message="这里用于演示 Agent 运行、人工审批和 Langfuse 链路；C 端页面通常只保留聊天与业务状态。"
       />
 
@@ -717,7 +733,7 @@ export function ConversationsPage() {
       )}
 
       {(!taskComposerVisible || items.length > 0) && <Card
-        style={{ minHeight: 420, marginBottom: 12 }}
+        className="conversation-transcript-card"
         extra={latestEvent && (
           <Space size={4}>
             <Tag color={eventColors[latestEvent.type]}>{latestEvent.label}</Tag>
@@ -775,7 +791,7 @@ export function ConversationsPage() {
         )}
       </Card>}
 
-      {!taskComposerVisible && <Space.Compact style={{ width: '100%' }}>
+      {!taskComposerVisible && <Space.Compact className="conversation-input-bar">
         <Input
           value={input}
           onChange={(event) => setInput(event.target.value)}

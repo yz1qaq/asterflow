@@ -41,13 +41,13 @@ export function LoginPage() {
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        background: 'linear-gradient(135deg,#1677ff22,#722ed122)',
+        background: '#f0f3f8',
       }}
     >
       <Card style={{ width: 360 }}>
         <div style={{ textAlign: 'center', marginBottom: 24 }}>
           <Typography.Title level={3} style={{ margin: 0 }}>
-            kbot Admin
+            AsterFlow
           </Typography.Title>
           <Typography.Text type="secondary">企业级 AI Agent 平台</Typography.Text>
         </div>
@@ -68,6 +68,7 @@ export function LoginPage() {
             </Button>
           </Form.Item>
         </Form>
+        <div style={{ textAlign: 'center' }}><a href="/learn/">打开课程手册</a></div>
       </Card>
     </div>
   )

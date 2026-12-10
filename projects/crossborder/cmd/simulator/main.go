@@ -1,7 +1,8 @@
 package main
 
 import (
-	"errors"
+	"context"
+	"github.com/yz1qaq/asterflow/classroom/scenariodb"
 	"log"
 	"net/http"
 	"os"
@@ -16,12 +17,25 @@ func main() {
 	if addr == "" {
 		addr = ":8091"
 	}
-	server := &http.Server{
-		Addr: addr, Handler: httpapi.New(service.NewSeeded()),
-		ReadHeaderTimeout: 5 * time.Second,
+	handler := httpapi.New(service.NewSeeded())
+	if url := os.Getenv("SCENARIO_DATABASE_URL"); url != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		db, err := scenariodb.Open(ctx, url, service.Seed, func(data []byte) (scenariodb.Dataset, http.Handler, error) {
+			state, err := service.Load(data)
+			if err != nil {
+				return nil, nil, err
+			}
+			return state, httpapi.New(state), nil
+		}, "/tools/create_inventory_transfer", "/tools/approve_refund", "/tools/create_reconciliation_case")
+		cancel()
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer db.Close()
+		handler = db
 	}
 	log.Printf("crossborder simulator listening on %s", addr)
-	if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+	if err := http.ListenAndServe(addr, handler); err != nil {
 		log.Fatal(err)
 	}
 }

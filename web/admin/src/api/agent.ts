@@ -1,5 +1,6 @@
 import { api } from './client'
 import type { Agent, AgentVersion, AgentVersionConfig, CreateAgentRequest, Conversation, Message } from './types'
+import type { A2UIMessage } from '@/a2ui/protocol'
 import { useAuthStore } from '@/store/authStore'
 
 export async function listAgents(): Promise<Agent[]> {
@@ -151,6 +152,11 @@ export async function streamChat(
 export interface ConversationDetail {
   conversation: Conversation
   messages: Message[]
+  trace_id?: string
+  a2ui_surfaces?: Array<{
+    created_at: string
+    messages: A2UIMessage[]
+  }>
 }
 
 export async function getConversation(id: string): Promise<ConversationDetail> {

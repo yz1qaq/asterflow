@@ -191,6 +191,7 @@ export interface ToolVersion {
   schema_json: string
   endpoint_config: string
   auth_config: string
+  has_auth?: boolean
   retry_policy: string
   status: string
   created_by: string

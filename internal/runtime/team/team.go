@@ -1,29 +1,30 @@
-// Package team 通过固定 Agent 版本组织多 Agent 协作。
+// Package team 实现确定性的 Pipeline 编排（设计文档 §4.9 / 讲义 §15.8）。
 //
-// Pipeline 需要严格的执行顺序，因此在本包保留确定性流程；Supervisor 由
-// runtime/engine 使用 Eino ADK ChatModelAgent + AgentTool 装配。
+// Supervisor 使用 Eino ADK ChatModelAgent + AgentTool，装配入口位于 runtime/engine。
+// Pipeline 需要严格的顺序与输入传递，因此保留这里的确定性工作流。
 package team
 
 import (
 	"context"
 	"fmt"
-	"strings"
 )
 
+// Mode 协作模式。
 type Mode string
 
 const (
-	ModeSupervisor Mode = "supervisor"
-	ModePipeline   Mode = "pipeline"
+	ModeSupervisor Mode = "supervisor" // 主管路由到不同 worker
+	ModePipeline   Mode = "pipeline"   // 流水线：上一个输出喂下一个
 )
 
+// Member 是 Team 的一个成员。
 type Member struct {
-	Name           string `json:"name,omitempty"`
-	AgentID        string `json:"agent_id,omitempty"`
-	AgentVersionID string `json:"agent_version_id"`
-	Role           string `json:"role,omitempty"`
+	AgentID        string `json:"agent_id"`
+	AgentVersionID string `json:"agent_version_id,omitempty"` // pin 死的成员 agent 版本(空则退化为当前版本,如 ad-hoc 调试)
+	Role           string `json:"role"`                       // 角色名，Supervisor 用它路由
 }
 
+// Step 记录一次成员调用，用于 trace / 成本归因（每子 Agent 单独入账，§4.9）。
 type Step struct {
 	Role    string `json:"role"`
 	AgentID string `json:"agent_id"`
@@ -31,60 +32,24 @@ type Step struct {
 	Output  string `json:"output"`
 }
 
-type MemberRunner func(context.Context, Member, string) (string, error)
+// MemberRunner 跑一个成员 Agent：给定成员(含 pin 的版本)与输入，返回最终文本。
+// 传整个 Member 而非裸 agentID,是为了让运行端能按 AgentVersionID pin 版本(讲义 §14.6)。
+type MemberRunner func(ctx context.Context, m Member, input string) (string, error)
 
+// RunPipeline 顺序跑各成员，上一个的输出作为下一个的输入。
 func RunPipeline(ctx context.Context, members []Member, input string, run MemberRunner) (string, []Step, error) {
-	if len(members) == 0 || run == nil {
-		return "", nil, fmt.Errorf("pipeline members and runner are required")
+	if len(members) == 0 {
+		return "", nil, fmt.Errorf("pipeline has no members")
 	}
-	current := input
-	steps := make([]Step, 0, len(members))
-	for _, member := range members {
-		output, err := run(ctx, member, current)
+	var steps []Step
+	cur := input
+	for _, m := range members {
+		out, err := run(ctx, m, cur)
 		if err != nil {
-			return "", steps, fmt.Errorf("pipeline member %s: %w", member.Role, err)
+			return "", steps, fmt.Errorf("pipeline member %s (%s): %w", m.Role, m.AgentID, err)
 		}
-		steps = append(steps, Step{Role: member.Role, AgentID: member.AgentID, Input: current, Output: output})
-		current = output
+		steps = append(steps, Step{Role: m.Role, AgentID: m.AgentID, Input: cur, Output: out})
+		cur = out
 	}
-	return current, steps, nil
-}
-
-// Coordinator 保留本课 start 引入的定向分发接口，适合调试单个固定版本成员。
-type Worker interface {
-	Run(context.Context, string, string) (string, error)
-}
-
-type Coordinator struct {
-	members map[string]Member
-	worker  Worker
-}
-
-func NewCoordinator(members []Member, worker Worker) (*Coordinator, error) {
-	if len(members) == 0 || worker == nil {
-		return nil, fmt.Errorf("members and worker are required")
-	}
-	coordinator := &Coordinator{members: make(map[string]Member, len(members)), worker: worker}
-	for _, member := range members {
-		if strings.TrimSpace(member.Name) == "" || strings.TrimSpace(member.AgentVersionID) == "" {
-			return nil, fmt.Errorf("member name and agent version are required")
-		}
-		if _, exists := coordinator.members[member.Name]; exists {
-			return nil, fmt.Errorf("duplicate member %q", member.Name)
-		}
-		coordinator.members[member.Name] = member
-	}
-	return coordinator, nil
-}
-
-func (c *Coordinator) Dispatch(ctx context.Context, memberName, task string) (string, error) {
-	member, ok := c.members[memberName]
-	if !ok {
-		return "", fmt.Errorf("team member %q not found", memberName)
-	}
-	answer, err := c.worker.Run(ctx, member.AgentVersionID, task)
-	if err != nil {
-		return "", fmt.Errorf("member %s: %w", memberName, err)
-	}
-	return answer, nil
+	return cur, steps, nil
 }
