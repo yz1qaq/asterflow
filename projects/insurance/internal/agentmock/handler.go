@@ -54,7 +54,7 @@ func Handler(w http.ResponseWriter, r *http.Request) {
 }
 
 func decide(req chatRequest) (map[string]any, string) {
-	user := latestUser(req.Messages)
+	user := mockchat.TaskInput(latestUser(req.Messages))
 	lastRole := ""
 	if len(req.Messages) > 0 {
 		lastRole = req.Messages[len(req.Messages)-1].Role
@@ -65,7 +65,7 @@ func decide(req chatRequest) (map[string]any, string) {
 		case containsAny(user, "核保", "承保", "UW-"):
 			return call(req.Tools, "get_underwriting_case", map[string]any{"case_id": matchOr(underwritingPattern, user, "UW-2026-0001")})
 		case containsAny(user, "理赔", "赔付", "欺诈", "CLM-"):
-			return call(req.Tools, "get_claim", map[string]any{"claim_id": matchOr(claimPattern, user, "CLM-2026-0001")})
+			return call(req.Tools, "get_claim", map[string]any{"claim_id": claimReference(user)})
 		default:
 			return answer("我是保险承保、理赔与反欺诈 Agent，可处理核保评估、责任审核、可赔金额计算和欺诈风险处置。")
 		}
@@ -100,8 +100,8 @@ func decideUnderwriting(req chatRequest, user, lastTool string) (map[string]any,
 }
 
 func decideClaim(req chatRequest, user, lastTool string) (map[string]any, string) {
-	claimID := matchOr(claimPattern, user, "CLM-2026-0001")
-	highRisk := strings.EqualFold(claimID, "CLM-2026-0002") || containsAny(user, "高风险", "欺诈", "冻结", "立案")
+	claimID := claimReference(user)
+	highRisk := strings.EqualFold(claimID, "CLM-2026-0002")
 	writeAllowed := !isAnalyzeOnly(user)
 	switch lastTool {
 	case "get_claim":
@@ -200,6 +200,14 @@ func containsAny(value string, terms ...string) bool {
 
 func isAnalyzeOnly(value string) bool {
 	return containsAny(value, "执行模式：analyze_only", "执行模式: analyze_only", `"execution_mode":"analyze_only"`)
+}
+
+func claimReference(user string) string {
+	fallback := "CLM-2026-0001"
+	if containsAny(user, "高风险", "冻结", "立案") {
+		fallback = "CLM-2026-0002"
+	}
+	return matchOr(claimPattern, user, fallback)
 }
 
 func matchOr(pattern *regexp.Regexp, value, fallback string) string {

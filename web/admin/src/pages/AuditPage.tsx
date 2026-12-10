@@ -18,9 +18,13 @@ export function AuditPage() {
 
   const exportM = useMutation({
     mutationFn: (conversationId: string) => exportAudit(conversationId),
-    onSuccess: (r) => {
-      message.success(`已导出 ${r.count} 条`)
-      window.open(r.url, '_blank')
+    onSuccess: ({ file, count }) => {
+      const link = document.createElement('a')
+      link.href = URL.createObjectURL(file)
+      link.download = 'asterflow-audit.csv'
+      link.click()
+      window.setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+      message.success(`已导出 ${count} 条`)
     },
   })
 

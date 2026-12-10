@@ -81,8 +81,14 @@ services:
     healthcheck:
       <<: *probe
       test: ["CMD","redis-cli","ping"]
+  object-volume-init:
+    image: busybox:1.37.0@sha256:9db7b59979c38555a39def84a31fb98b5296952f9e3afd4f6f11f05b07adfab0
+    user: "0:0"
+    volumes: [objects:/data]
+    command: ["sh", "-ec", 'if [ "$$(stat -c %u /data)" != 65532 ]; then chown -R 65532:65532 /data; fi']
   minio:
-    image: minio/minio:RELEASE.2024-12-18T13-15-44Z
+    depends_on: {object-volume-init: {condition: service_completed_successfully}}
+    image: cgr.dev/chainguard/minio:latest@sha256:f03dcef49bcc11daa8fc0fd4e31a898bd8ab9fa2294a51be3b135967127b3d58
     command: server /data
     environment:
       MINIO_ROOT_USER: asterflow
@@ -90,7 +96,7 @@ services:
     volumes: [objects:/data]
     healthcheck:
       <<: *probe
-      test: ["CMD","curl","-fsS","http://localhost:9000/minio/health/live"]
+      test: ["CMD", "mc", "ready", "local"]
   sandbox-runner:
     image: asterflow-classroom-runner:local
     pull_policy: never

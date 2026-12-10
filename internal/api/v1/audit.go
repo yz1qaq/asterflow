@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -117,8 +118,16 @@ func (h *AuditHandler) Export(w http.ResponseWriter, r *http.Request) {
 	cw.Flush()
 
 	key := fmt.Sprintf("exports/audit-%s-%d.csv", req.ConversationID, time.Now().UTC().Unix())
-	if err := h.exporter.Put(r.Context(), key, &buf, int64(buf.Len()), "text/csv"); err != nil {
+	payload := buf.Bytes()
+	if err := h.exporter.Put(r.Context(), key, bytes.NewReader(payload), int64(len(payload)), "text/csv"); err != nil {
 		http.Error(w, "upload export: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if r.URL.Query().Get("download") == "1" {
+		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="asterflow-audit.csv"`)
+		w.Header().Set("X-Audit-Count", strconv.Itoa(len(logs)))
+		_, _ = w.Write(payload)
 		return
 	}
 	url, err := h.exporter.PresignedGet(r.Context(), key, time.Hour)

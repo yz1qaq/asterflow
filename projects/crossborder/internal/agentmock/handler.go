@@ -54,7 +54,7 @@ func Handler(w http.ResponseWriter, r *http.Request) {
 }
 
 func decide(req chatRequest) (map[string]any, string) {
-	user := latestUser(req.Messages)
+	user := mockchat.TaskInput(latestUser(req.Messages))
 	lastRole := ""
 	if len(req.Messages) > 0 {
 		lastRole = req.Messages[len(req.Messages)-1].Role
@@ -62,7 +62,7 @@ func decide(req chatRequest) (map[string]any, string) {
 	lastTool := latestAssistantTool(req.Messages)
 	if lastRole != "tool" {
 		switch {
-		case containsAny(user, "账单", "结算", "对账", "statement"):
+		case statementPattern.MatchString(user) || (!orderPattern.MatchString(user) && containsAny(user, "账单", "结算", "对账", "statement", "settlement_reconciliation")):
 			return call(req.Tools, "get_statement", map[string]any{"statement_id": matchOr(statementPattern, user, "STMT-2026-31")})
 		case containsAny(user, "订单", "履约", "库存", "退款", "TTS-"):
 			return call(req.Tools, "get_order", map[string]any{"order_id": matchOr(orderPattern, user, "TTS-20260801-1001")})

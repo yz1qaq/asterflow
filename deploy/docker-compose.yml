@@ -180,8 +180,14 @@ services:
       - asterflow_redisdata:/data
 
   # MinIO对象存储（大附件、审计冷存）
+  object-volume-init:
+    image: busybox:1.37.0@sha256:9db7b59979c38555a39def84a31fb98b5296952f9e3afd4f6f11f05b07adfab0
+    user: "0:0"
+    volumes: [asterflow_miniodata:/data]
+    command: ["sh", "-ec", 'if [ "$$(stat -c %u /data)" != 65532 ]; then chown -R 65532:65532 /data; fi']
   minio:
-    image: minio/minio:latest@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e
+    depends_on: {object-volume-init: {condition: service_completed_successfully}}
+    image: cgr.dev/chainguard/minio:latest@sha256:f03dcef49bcc11daa8fc0fd4e31a898bd8ab9fa2294a51be3b135967127b3d58
     ports:
       - "${ASTERFLOW_MINIO_PORT:-9000}:9000"
       - "${ASTERFLOW_MINIO_CONSOLE_PORT:-9001}:9001"
@@ -192,7 +198,7 @@ services:
     volumes:
       - asterflow_miniodata:/data
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      test: ["CMD", "mc", "ready", "local"]
       interval: 30s
       timeout: 10s
       retries: 3

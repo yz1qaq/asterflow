@@ -97,7 +97,15 @@ class Classroom:
     def approval(self):
         ws = self.workspaces["跨境电商运营平台"]
         agent = next(a for a in self.json(API + "agents", ws) if a["name"] == "供应链协同 Agent")
-        events = self.chat(ws, agent["id"], {"message": "诊断并执行调拨订单 TTS-20260801-1001", "agent_env": "dev"})
+        spec = self.json(API + "agents/" + agent["id"] + "/input-schema?agent_env=dev", ws)
+        require(spec["enabled"], "管理台首轮任务表单未启用")
+        properties = json.loads(spec["variables_schema"])["properties"]
+        fields = {name: definition["default"] for name, definition in properties.items() if "default" in definition}
+        fields["execution_mode"] = "execute_after_approval"
+        events = self.chat(ws, agent["id"], {"message": "", "agent_env": "dev",
+                           "user_prompt_version_id": spec["prompt_version_id"], "user_prompt_variables": fields})
+        calls = [e["text"] for e in events if e["type"] == "tool_call"]
+        require(calls == ["get_order", "get_inventory", "get_shipping_options", "create_inventory_transfer"], f"表单调用了意外的工具 {calls}")
         cid = events[0]["data"]["conversation_id"]
         pending = next(e for e in events if e["type"] == "await_approval")
         aid = pending["text"]
@@ -116,6 +124,9 @@ class Classroom:
             if any(m["role"] == "assistant" and "调拨已经创建" in m["content"] for m in messages):
                 print("通过 人工审批 → Worker 恢复 → 调拨完成 · 会话", cid)
                 print("Langfuse Session ID", cid.replace("-", "").lower())
+                with self.open(API + "audit/exports?download=1", ws, {"conversation_id": cid, "format": "csv"}, accept="text/csv") as response:
+                    require(response.headers.get_content_type() == "text/csv" and response.readline().startswith(b"id,actor,action,"), "未收到审计 CSV")
+                    print("通过 对象存储归档和同源 CSV 下载")
                 return
             time.sleep(1)
         raise ValueError("审批已提交，但等待 Worker 恢复会话超时 " + cid)
