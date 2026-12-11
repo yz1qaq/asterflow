@@ -24,6 +24,7 @@ type Store interface {
 
 	GetDocument(ctx context.Context, docID string) (*domain.KbDocument, error)
 	UpsertDocument(ctx context.Context, doc *domain.KbDocument) error
+	MarkDocumentIngestFailed(ctx context.Context, docID, contentHash string) error
 	ListDocuments(ctx context.Context, kbID string) ([]*domain.KbDocument, error)
 
 	CreateIngestJob(ctx context.Context, job *domain.KbIngestJob) error

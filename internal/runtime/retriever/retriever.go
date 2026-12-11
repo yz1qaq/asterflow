@@ -1,6 +1,11 @@
 package retriever
 
-import "context"
+import (
+	"context"
+	"errors"
+)
+
+var ErrDocumentSuperseded = errors.New("document content has changed")
 
 // Chunk 是写入索引的一个片段。Ordinal 从 0 开始，表示它在文档中的顺序。
 type Chunk struct {
@@ -21,7 +26,7 @@ type Passage struct {
 
 // Searcher 描述摄取服务和查询服务需要的索引能力。
 type Searcher interface {
-	Index(ctx context.Context, kbID string, chunks []Chunk) error
+	Index(ctx context.Context, kbID, contentHash string, chunks []Chunk) error
 	Search(ctx context.Context, kbID, query string, k int) ([]Passage, error)
 	Embedder() Embedder
 }

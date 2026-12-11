@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/yz1qaq/asterflow/internal/connector"
 	markdownfolder "github.com/yz1qaq/asterflow/internal/connector/markdown_folder"
@@ -95,12 +96,16 @@ func (s *Service) syncConnector(ctx context.Context, kbID string, conn connector
 		if err != nil {
 			return result, err
 		}
+		// 队列以 JSON 传输字符串；哈希须对应实际投递的 UTF-8 正文。
+		if !utf8.Valid(content) {
+			return result, fmt.Errorf("document %s must contain UTF-8 Markdown", meta.ID)
+		}
 		doc := &domain.KbDocument{
 			ID:             id,
 			KbID:           kbID,
 			SourceURI:      meta.ID,
 			SourceType:     "connector",
-			Hash:           meta.Hash,
+			Hash:           fmt.Sprintf("%x", sha256.Sum256(content)),
 			Classification: "internal",
 			Status:         "pending",
 			CreatedAt:      time.Now(),

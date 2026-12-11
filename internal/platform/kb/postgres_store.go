@@ -348,3 +348,12 @@ func (s *PostgresStore) ListIngestJobs(ctx context.Context, kbID string) ([]*dom
 	}
 	return jobs, nil
 }
+
+// 旧任务失败时只记录它自己的错误，不能改写新版或已成功的文档。
+func (s *PostgresStore) MarkDocumentIngestFailed(ctx context.Context, docID, contentHash string) error {
+	id, err := uuid.Parse(docID)
+	if err != nil {
+		return fmt.Errorf("parse doc id: %w", err)
+	}
+	return s.q.MarkDocumentIngestFailed(ctx, pgstore.MarkDocumentIngestFailedParams{ID: id, Hash: contentHash})
+}

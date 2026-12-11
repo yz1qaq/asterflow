@@ -86,11 +86,21 @@ ORDER BY started_at;
 
 
 -- name: LockDocumentForIndex :one
-SELECT id
+SELECT hash
 FROM kb_documents
 WHERE kb_id = $1 AND id = $2
 FOR UPDATE;
 
+
+-- name: MarkDocumentIndexed :exec
+UPDATE kb_documents
+SET status = 'processed', ingested_at = now()
+WHERE id = $1;
+
+-- name: MarkDocumentIngestFailed :exec
+UPDATE kb_documents
+SET status = 'error'
+WHERE id = $1 AND hash = $2 AND status <> 'processed';
 
 -- name: DeleteDocumentChunks :exec
 DELETE FROM kb_chunks

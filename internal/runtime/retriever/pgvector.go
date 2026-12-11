@@ -41,7 +41,7 @@ func vectorLiteral(v []float32) string {
 }
 
 // 在同一个事务里替换整片文档
-func (r *PgvectorRetriever) Index(ctx context.Context, kbID string, chunks []Chunk) error {
+func (r *PgvectorRetriever) Index(ctx context.Context, kbID, contentHash string, chunks []Chunk) error {
 	if len(chunks) == 0 {
 		return nil
 	}
@@ -71,12 +71,17 @@ func (r *PgvectorRetriever) Index(ctx context.Context, kbID string, chunks []Chu
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	// 三条 SQL 都通过 q 执行，共用 tx 持有的连接和文档行锁。
+	// 所有索引写操作共用同一事务和文档行锁。
 	q := pgstore.New(tx)
-	if _, err := q.LockDocumentForIndex(ctx, pgstore.LockDocumentForIndexParams{
+	currentHash, err := q.LockDocumentForIndex(ctx, pgstore.LockDocumentForIndexParams{
 		KbID: kbUUID, ID: docUUID,
-	}); err != nil {
+	})
+	if err != nil {
 		return fmt.Errorf("lock document for index: %w", err)
+	}
+	// 同步写入的新哈希与这里的行锁互斥；旧任务不能覆盖新版索引。
+	if currentHash != contentHash {
+		return ErrDocumentSuperseded
 	}
 
 	if err := q.DeleteDocumentChunks(ctx, pgstore.DeleteDocumentChunksParams{
@@ -97,6 +102,10 @@ func (r *PgvectorRetriever) Index(ctx context.Context, kbID string, chunks []Chu
 		}
 	}
 
+	// 分块和处理状态在同一事务提交，避免在释放锁后误标新版。
+	if err := q.MarkDocumentIndexed(ctx, docUUID); err != nil {
+		return fmt.Errorf("mark document indexed: %w", err)
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit index: %w", err)
 	}

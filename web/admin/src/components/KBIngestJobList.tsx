@@ -3,7 +3,7 @@ import { Alert, Button, Skeleton, Table, Tag, Typography } from 'antd'
 import { listIngestJobs, type KBIngestJob } from '@/api/kb'
 
 const stages: Record<string, string> = {
-  queued: '排队', parse: '解析', chunk: '切分', embed: '向量化', index: '索引', done: '已完成',
+  queued: '排队', parse: '解析', chunk: '切分', embed: '向量化', index: '索引', done: '已完成', superseded: '已有更新版本',
 }
 
 function formatTime(value?: string) {

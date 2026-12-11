@@ -23,10 +23,9 @@ func NewIngestTask(p IngestPayload) (*asynq.Task, error) {
 		return nil, fmt.Errorf("marshal ingest payload: %w", err)
 	}
 
-	// 同一知识库中的同一篇文档使用相同的队列任务 ID。
-	taskID := fmt.Sprintf("ingest:%s:%s", p.KbID, p.DocumentID)
+	// 每次投递独立排队。多次同步或重试的结果由索引事务按正文版本裁决。
 	return asynq.NewTask(TypeIngestDocument, body,
-		asynq.TaskID(taskID), asynq.Queue("default")), nil
+		asynq.Queue("default")), nil
 }
 
 func (s *Service) HandleIngest() asynq.HandlerFunc {

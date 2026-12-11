@@ -318,3 +318,5 @@ flowchart LR
 ```
 
 API 与 Worker 从同一份环境配置选择嵌入模型，默认 `local`，无需模型凭据。选择 `openai` 时设置 `ASTERFLOW_EMBEDDER_KIND`、`ASTERFLOW_EMBEDDER_BASE_URL`、`ASTERFLOW_EMBEDDER_API_KEY` 和 `ASTERFLOW_EMBEDDER_MODEL`。当前索引维度固定为 1536。切换模型后需用新模型重建已有文档向量，建议先在新知识库同步并验证。详见 [G10 验收记录](docs/delivery/G10-VERIFICATION.md)。
+
+同一文档在 Worker 处理期间再次修改，可以直接同步新版。Worker 写入分块时在事务中检查正文哈希，已过时的任务在任务列表中显示「已有更新版本」。

@@ -22,3 +22,7 @@
 - 后端运行 `go test -mod=readonly -race -count=1 ./internal/... ./cmd/...`。需要 PostgreSQL 的条件测试须显式设置隔离测试库地址。
 - 管理端在 `web/admin` 运行 `npm run build` 和 `npm test`。本轮构建成功，9 个测试文件共 93 项通过。
 - 桌面复验按根 README 的「知识库检索与 Agent 聊天」操作。生产发布、GitHub PR 和远程 CI 单独记录。
+
+## 同一文档连续同步
+
+使用独立 PostgreSQL、pgvector 和 Redis 连续同步旧版、新版 Markdown。修复前第二次投递发生任务 ID 冲突。修复后两份正文均可入队。回归测试让新版先完成，再执行并重试旧任务，确认检索分块仍是新版、旧任务标记为 superseded，未修改的文档再次同步会跳过。设置本文所述隔离 PostgreSQL 地址和 `ASTERFLOW_TEST_REDIS_URL` 后运行 `go test -race -count=1 ./internal/platform/kb`。

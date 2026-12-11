@@ -326,7 +326,7 @@ func (q *Queries) ListKBs(ctx context.Context, workspaceID string) ([]Kb, error)
 }
 
 const lockDocumentForIndex = `-- name: LockDocumentForIndex :one
-SELECT id
+SELECT hash
 FROM kb_documents
 WHERE kb_id = $1 AND id = $2
 FOR UPDATE
@@ -337,11 +337,38 @@ type LockDocumentForIndexParams struct {
 	ID   uuid.UUID
 }
 
-func (q *Queries) LockDocumentForIndex(ctx context.Context, arg LockDocumentForIndexParams) (uuid.UUID, error) {
+func (q *Queries) LockDocumentForIndex(ctx context.Context, arg LockDocumentForIndexParams) (string, error) {
 	row := q.db.QueryRow(ctx, lockDocumentForIndex, arg.KbID, arg.ID)
-	var id uuid.UUID
-	err := row.Scan(&id)
-	return id, err
+	var hash string
+	err := row.Scan(&hash)
+	return hash, err
+}
+
+const markDocumentIndexed = `-- name: MarkDocumentIndexed :exec
+UPDATE kb_documents
+SET status = 'processed', ingested_at = now()
+WHERE id = $1
+`
+
+func (q *Queries) MarkDocumentIndexed(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, markDocumentIndexed, id)
+	return err
+}
+
+const markDocumentIngestFailed = `-- name: MarkDocumentIngestFailed :exec
+UPDATE kb_documents
+SET status = 'error'
+WHERE id = $1 AND hash = $2 AND status <> 'processed'
+`
+
+type MarkDocumentIngestFailedParams struct {
+	ID   uuid.UUID
+	Hash string
+}
+
+func (q *Queries) MarkDocumentIngestFailed(ctx context.Context, arg MarkDocumentIngestFailedParams) error {
+	_, err := q.db.Exec(ctx, markDocumentIngestFailed, arg.ID, arg.Hash)
+	return err
 }
 
 const searchHybridChunks = `-- name: SearchHybridChunks :many

@@ -2,6 +2,8 @@ package kb
 
 import (
 	"context"
+	"crypto/sha256"
+	"errors"
 	"fmt"
 	"time"
 
@@ -22,28 +24,7 @@ const (
 	StageDone  = "done"
 )
 
-// markDoc 将本次摄取的结果写回已有的文档记录。
-func (s *Service) markDoc(ctx context.Context, documentID, status string) error {
-	doc, err := s.store.GetDocument(ctx, documentID)
-	if err != nil {
-		return fmt.Errorf("get document %s: %w", documentID, err)
-	}
-	if doc == nil {
-		return fmt.Errorf("document %s not found", documentID)
-	}
-
-	// 复用已查到的记录，保留来源、哈希和所属知识库。
-	doc.Status = status
-	if status == "processed" {
-		now := time.Now()
-		doc.IngestedAt = &now
-	}
-
-	return s.store.UpsertDocument(ctx, doc)
-}
-
 var ingestTracer = otel.Tracer("asterflow/kb/ingest")
-
 
 func (s *Service) IngestDocument(ctx context.Context, kbID, documentID, content string) error {
 	// 每次处理都创建一条任务。同一篇文档再次摄取时，documentID 相同，job.ID 不同。
@@ -66,12 +47,13 @@ func (s *Service) IngestDocument(ctx context.Context, kbID, documentID, content 
 	defer span.End()
 
 	// 保留失败阶段和原始错误，便于从任务记录查到失败原因。
+	contentHash := fmt.Sprintf("%x", sha256.Sum256([]byte(content)))
 	fail := func(stage string, err error) error {
 		msg := err.Error()
 		job.Stage = stage
 		job.Error = &msg
 		_ = s.store.UpdateIngestJob(ctx, job)
-		_ = s.markDoc(ctx, documentID, "error")
+		_ = s.store.MarkDocumentIngestFailed(ctx, documentID, contentHash)
 		span.RecordError(err)
 		return fmt.Errorf("ingest stage %s: %w", stage, err)
 	}
@@ -123,18 +105,22 @@ func (s *Service) IngestDocument(ctx context.Context, kbID, documentID, content 
 			Embedding: embs[i],
 		}
 	}
-	err = s.retriever.Index(ctx, kbID, chunks)
+	err = s.retriever.Index(ctx, kbID, contentHash, chunks)
 	sp.End()
-	if err != nil {
+	if errors.Is(err, retriever.ErrDocumentSuperseded) {
+		// 新版本已有自己的任务，此次正常结束，避免队列重试旧正文。
+		job.Stage = "superseded"
+	} else if err != nil {
 		return fail(StageIndex, err)
+	} else {
+		job.Stage = StageDone
 	}
 
-	// 5. done。先记录本次任务完成，再更新文档的状态和最近摄取时间。
-	job.Stage = StageDone
+	// 记录本次任务的结束时间。文档的完成状态已与索引一起提交。
 	now := time.Now()
 	job.FinishedAt = &now
 	if err := s.store.UpdateIngestJob(ctx, job); err != nil {
 		return fmt.Errorf("finish ingest job: %w", err)
 	}
-	return s.markDoc(ctx, documentID, "processed")
+	return nil
 }
