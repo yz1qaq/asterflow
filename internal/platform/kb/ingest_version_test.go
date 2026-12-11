@@ -29,9 +29,9 @@ func (q *versionTestQueue) Enqueue(task *asynq.Task, opts ...asynq.Option) (*asy
 }
 
 func TestIngestOlderTaskCannotOverwriteCurrentDocument(t *testing.T) {
-	dsn, redisURL := os.Getenv("ASTERFLOW_TEST_DATABASE_URL"), os.Getenv("ASTERFLOW_TEST_REDIS_URL")
+	dsn, redisURL := os.Getenv("ASTERFLOW_KB_TEST_DATABASE_URL"), os.Getenv("ASTERFLOW_TEST_REDIS_URL")
 	if dsn == "" || redisURL == "" {
-		t.Skip("requires isolated PostgreSQL and Redis")
+		t.Skip("requires a dedicated pgvector test database and Redis")
 	}
 	ctx := context.Background()
 	cfg, err := pgxpool.ParseConfig(dsn)

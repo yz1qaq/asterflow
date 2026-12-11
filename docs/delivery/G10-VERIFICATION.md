@@ -25,4 +25,4 @@
 
 ## 同一文档连续同步
 
-使用独立 PostgreSQL、pgvector 和 Redis 连续同步旧版、新版 Markdown。修复前第二次投递发生任务 ID 冲突。修复后两份正文均可入队。回归测试让新版先完成，再执行并重试旧任务，确认检索分块仍是新版、旧任务标记为 superseded，未修改的文档再次同步会跳过。设置本文所述隔离 PostgreSQL 地址和 `ASTERFLOW_TEST_REDIS_URL` 后运行 `go test -race -count=1 ./internal/platform/kb`。
+使用独立 PostgreSQL、pgvector 和 Redis 连续同步旧版、新版 Markdown。修复前第二次投递发生任务 ID 冲突。修复后两份正文均可入队。回归测试让新版先完成，再执行并重试旧任务，确认检索分块仍是新版、旧任务标记为 superseded，未修改的文档再次同步会跳过。设置专用 pgvector 测试库地址 `ASTERFLOW_KB_TEST_DATABASE_URL`（与迁移测试库分开），以及 `ASTERFLOW_TEST_REDIS_URL` 后运行 `go test -race -count=1 ./internal/platform/kb`。
