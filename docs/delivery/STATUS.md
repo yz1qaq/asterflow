@@ -13,7 +13,9 @@ G04 提示词治理由 [PR #15](https://github.com/yz1qaq/asterflow/pull/15) 合
 | G06 交付 | 统一 Eino ADK、Gateway 主备、续租、多轮与首轮模板、SSE / Go 同步聚合和桌面联调已完成本地验收。见 [G06 验收](G06-VERIFICATION.md) |
 | G07 验收 | 双 Go 模块隔离 PostgreSQL race、前端构建和桌面双工具流程通过。见 [G07 验收](G07-VERIFICATION.md) |
 | G08 本地验收 | 独立 Runner、真实 Docker 执行与归属回收、代码工具试跑及发布、Agent 调用与刷新回读通过。待 PR、远程 CI 与合并。见 [G08 验收](G08-VERIFICATION.md) |
-| 下一步 | G09 外部工具协议，按 ENG-020 MCP 和 ENG-021 A2A 顺序推进 |
+| G09 MCP 本地验收 | HTTP 工具试跑与发布、Agent 调用、隔离 stdio 和中断清理通过。[ENG-020 验收](ENG-020-VERIFICATION.md) |
+| G09 A2A 本地验收 | Agent Card 发现、JSON-RPC SendMessage、发布绑定、桌面回读通过。[ENG-021 验收](ENG-021-VERIFICATION.md) |
+| 下一步 | G10 知识库摄取、检索与 Agent 绑定。 |
 | 已知非阻断项 | 共享框架 chunk 约 562.6 kB；G01 用户列表同时间稳定排序建议保留 |
 
 [路线图](ROADMAP.md) · [G03 验收记录](G03-VERIFICATION.md) · [G04 开发任务](../tasks/G04-prompt-governance.md) · [G04 验收记录](G04-VERIFICATION.md)。

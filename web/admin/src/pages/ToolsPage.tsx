@@ -16,7 +16,7 @@ type Scope = { userID: string; workspaceID: string; token: string }
 
 const endpointExamples: Record<ToolSource, string> = {
   rest_api: '{"url":"https://api.example.com/orders","method":"POST"}',
-  mcp_server: '{"url":"https://api.example.com/mcp","transport":"streamable_http"}',
+  mcp_server: JSON.stringify({ transport: 'streamable_http', url: '', tool_name: 'get_order' }, null, 2),
   internal_sdk: '{}',
   code_execution: '{}',
   a2a: '{"card_url":"https://api.example.com/.well-known/agent-card.json"}',
@@ -367,8 +367,7 @@ function ToolVersions({ scope, tool, writable, recheckRole }: {
 
   if (!versions.isFetchedAfterMount || denied) return <Skeleton active />
 
-  const canTest = writable && !tool.sensitive &&
-    ['rest_api', 'internal_sdk', 'code_execution'].includes(tool.source_type)
+  const canTest = writable && !tool.sensitive
 
   return <section aria-labelledby="tool-versions-heading">
     <div className="tool-inspector-heading">
@@ -469,7 +468,7 @@ function ToolTrial({ scope, tool, latest, versions, recheckRole, refreshVersions
   }
 
   return <section aria-label="工具试跑" className="tool-lab">
-    <Form key={latest.id} layout="vertical" initialValues={{ input: isCode ? example : '{}' }}
+    <Form key={latest.id} layout="vertical" initialValues={{ input: isCode ? example : tool.source_type === 'a2a' ? '{"message":""}' : '{}' }}
       disabled={running} onFinish={run} className="tool-lab-editor">
       <div className="tool-panel-heading">
         <h4><CodeOutlined aria-hidden="true" /> {isCode ? '代码编辑器' : '请求参数'}</h4>
@@ -609,10 +608,12 @@ function CreateToolVersionModal({ source, baseVersion, saving, error, onSave, on
 function CreateToolModal({ saving, error, onSave, onClose }: {
   saving: boolean; error?: string; onSave: (input: CreateToolInput) => Promise<void>; onClose: () => void
 }) {
-  type Values = CreateToolInput & { language?: CodeLanguage }
+  type Values = CreateToolInput & { language?: CodeLanguage; mcpEndpoint?: string; cardURL?: string }
   const [form] = Form.useForm<Values>()
   const source = Form.useWatch('source_type', form) ?? 'rest_api'
-  function submit({ language, ...values }: Values) {
+  function submit({ language, mcpEndpoint, cardURL, ...values }: Values) {
+    if (values.source_type === 'a2a') values.endpoint_config = JSON.stringify({ card_url: cardURL?.trim() })
+    if (values.source_type === 'mcp_server') values.endpoint_config = mcpEndpoint
     if (values.source_type === 'code_execution') {
       values.endpoint_config = JSON.stringify({ language })
       values.schema_json = codeToolSchema
@@ -626,21 +627,30 @@ function CreateToolModal({ saving, error, onSave, onClose }: {
     onOk={() => form.submit()} onCancel={onClose}>
     {error && <Alert showIcon type="error" message={error} style={{ marginBottom: 16 }} />}
     <Form form={form} layout="vertical" disabled={saving} onFinish={submit} autoComplete="off"
-      initialValues={{ source_type: 'rest_api', language: 'python', schema_json: '{\n  "type": "object"\n}', sensitive: false }}>
+      initialValues={{ source_type: 'rest_api', language: 'python', mcpEndpoint: endpointExamples.mcp_server, schema_json: '{\n  "type": "object"\n}', sensitive: false }}>
       <Form.Item name="name" label="工具名称" rules={[
         { required: true, transform: (value?: string) => value?.trim(), pattern: /^[A-Za-z0-9_-]{1,64}$/, message: '请填写 1–64 个英文字母、数字、下划线或连字符' },
       ]}><Input placeholder="get_order" /></Form.Item>
       <Form.Item name="source_type" label="来源类型" rules={[{ required: true }]}>
-        <Select options={Object.entries(TOOL_SOURCES).map(([value, label]) => ({ value, label }))} />
+        <Select onChange={() => form.setFieldValue('auth_config', '')} options={Object.entries(TOOL_SOURCES).map(([value, label]) => ({ value, label }))} />
       </Form.Item>
       <Form.Item name="description" label="工具描述"><Input.TextArea rows={2} /></Form.Item>
       {source === 'code_execution' ? <CodeLanguageField /> : <>
         <Form.Item name="schema_json" label="参数 Schema" rules={[{ required: true, whitespace: true }, jsonObjectRule]}>
           <Input.TextArea rows={3} spellCheck={false} />
         </Form.Item>
-        <Form.Item name="endpoint_config" label="端点配置" rules={[jsonObjectRule]}>
-          <Input.TextArea rows={2} spellCheck={false} placeholder={endpointExamples[source]} />
-        </Form.Item>
+        {source === 'mcp_server'
+          ? <Form.Item name="mcpEndpoint" label="MCP 端点配置" rules={[{ required: true }, jsonObjectRule]}
+              extra="url 填服务地址，tool_name 填服务器公布的工具名。">
+              <Input.TextArea rows={5} spellCheck={false} />
+            </Form.Item>
+          : source === 'a2a' ? <Form.Item name="cardURL" label="Agent Card 地址"
+              rules={[{ required: true, whitespace: true, message: '请填写远端 Agent 的卡片地址' }]}>
+              <Input placeholder="https://agent.example.com/.well-known/agent-card.json" spellCheck={false} />
+            </Form.Item>
+          : <Form.Item name="endpoint_config" label="端点配置" rules={[jsonObjectRule]}>
+              <Input.TextArea rows={2} spellCheck={false} placeholder={endpointExamples[source]} />
+            </Form.Item>}
         <Form.Item name="auth_config" label="鉴权配置" rules={[jsonObjectRule]}>
           <Input.Password placeholder="可选，填写单行 JSON 对象" autoComplete="off" />
         </Form.Item>

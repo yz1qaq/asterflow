@@ -30,22 +30,24 @@ func NewRESTExecutor(client *http.Client, cfg *tool.ToolConfig) Executor {
 	if method == "" {
 		method = http.MethodPost
 	}
+
 	endpoint, _ := cfg.EndpointConfig["url"].(string)
 
-	headers := http.Header{"Content-Type": {"application/json"}}
-	if header, ok := cfg.AuthConfig["header"].(string); ok && header != "" {
-		if value, ok := cfg.AuthConfig["value"].(string); ok {
-			headers.Set(header, value)
-		}
+	headers := http.Header{
+		"Content-Type": {"application/json"},
 	}
-	if configured, ok := cfg.AuthConfig["headers"].(map[string]any); ok {
-		for header, raw := range configured {
-			if value, ok := raw.(string); ok && header != "" {
-				headers.Set(header, value)
-			}
-		}
+
+	// REST 和 MCP 共用认证配置解析逻辑。
+	for key, value := range authHeaders(cfg.AuthConfig) {
+		headers.Set(key, value)
 	}
-	return &restExecutor{client: client, method: method, endpoint: endpoint, headers: headers}
+
+	return &restExecutor{
+		client:   client,
+		method:   method,
+		endpoint: endpoint,
+		headers:  headers,
+	}
 }
 
 func (e *restExecutor) Execute(ctx context.Context, args json.RawMessage) (string, error) {

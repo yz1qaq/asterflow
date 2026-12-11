@@ -37,4 +37,10 @@
 
 端点仍有一项 P2。JSON 解码为 map 会折叠同名 URL 字段，规则检查的是折叠后的值，版本接口仍返回原始文本。公开响应应只使用检查过的配置，写入应识别重复 URL 字段，旧版本继续按原解析规则执行。附带检查确认格式错误的上游跳转地址仍可能出现在试跑错误里，应稳定映射对外错误。复审未运行真实凭据或外部网络请求。修复并复验前保留 Draft。
 
-[端点重复字段与试跑错误](../handoff/next/G07-tool-endpoint-review.md)已按负责人授权写入正式工作区。原实现未通过新增回归。修复后正式工作区在独立 PostgreSQL/Redis 上完成 make check，Go race、vet、构建、React 93 项测试及生产构建通过。用正式 Go 文件构建的后端与桌面 Chrome 连接隔离 Crossborder，验证隐藏旧配置、原版本仍能执行、必须重新填写端点以及 v2 保存。回归覆盖 Viewer 读取、登记和追加返回 400、试跑网络错误输出、同源策略和取消。新提交 CI 和独立复审待推送。
+[端点重复字段与试跑错误](../handoff/next/G07-tool-endpoint-review.md)已按负责人授权写入正式工作区。原实现未通过新增回归。修复后正式工作区在独立 PostgreSQL/Redis 上完成 make check，Go race、vet、构建、React 93 项测试及生产构建通过。用正式 Go 文件构建的后端与桌面 Chrome 连接隔离 Crossborder，验证隐藏旧配置、原版本仍能执行、必须重新填写端点以及 v2 保存。回归覆盖 Viewer 读取、登记和追加返回 400、试跑网络错误输出、同源策略和取消。新提交验证如下。
+
+## PR #19 最终提交复审
+
+`239719029ccbc7c1832fa8e6399443d9a45044ca` 的 [Documentation](https://github.com/yz1qaq/asterflow/actions/runs/45847550428)、[Go](https://github.com/yz1qaq/asterflow/actions/runs/45847550633) 和 [Web](https://github.com/yz1qaq/asterflow/actions/runs/45847550588) 均通过，Go 包含独立 Crossborder 模块检查。本地在该提交上用隔离 PostgreSQL/Redis 复验工具平台、REST 执行器、工具 HTTP API 和 Eino 零值回归，四包定向 race 通过。
+
+独立 AI 静态复审确认登记、追加和公开读取覆盖重复端点字段，历史执行规则保留，REST 出站请求错误采用固定对外文案，同源和超时配置仍生效。复审未发现合并阻断。负责人已合并 PR #19，Squash 为 `a195f3d18dc2c04c2480bbb2723a5d96fc870fe2`。该提交与已复审的 head 具有相同目录树。

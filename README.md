@@ -103,6 +103,11 @@ flowchart LR
     Validate --> Code["code_execution · 沙箱执行器"]
     Code -->|HTTP| Runner["独立 Sandbox Runner"]
     Runner --> Docker["受限 Docker 容器 · Python / Shell"]
+    Validate --> A2A["A2A 执行器"]
+    A2A -->|获取 Agent Card| Card["远端 Agent"]
+    A2A -->|JSON-RPC SendMessage| Card
+    Validate --> MCP["MCP 执行器 · Eino 工具适配器"]
+    MCP -->|Streamable HTTP| Remote["远端 MCP 服务"]
     Validate --> REST["REST 执行器 · 端点校验与请求"]
     REST --> Business["独立 Crossborder HTTP"]
     Business --> BusinessDB[("业务 PostgreSQL")]
@@ -112,6 +117,10 @@ flowchart LR
 ```
 
 见[独立业务启动说明](crossborder/README.md)、[G07 验收记录](docs/delivery/G07-VERIFICATION.md)和[G08 验收记录](docs/delivery/G08-VERIFICATION.md)。
+
+本地可用固定订单验证 MCP 管理端试跑和 Agent 聊天。[MCP 示例与验收](docs/delivery/ENG-020-VERIFICATION.md)
+
+本地物流 Agent 提供 A2A 卡片和 SendMessage 接口，可从管理端试跑、发布并绑定到聊天 Agent。[A2A 示例与验收](docs/delivery/ENG-021-VERIFICATION.md)
 
 ## 当前启动与退出路径
 

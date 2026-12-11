@@ -76,6 +76,17 @@ func (r *Registry) Build(target *tool.ExecutionConfig) (*BuiltTool, error) {
 	case "rest_api":
 		executor = NewRESTExecutor(r.client, cfg)
 
+	case "mcp_server":
+		// 使用当前工具版本的配置构建 MCP 执行器。
+		mcp, err := newMCPExecutor(r.client, cfg)
+		if err != nil {
+			return nil, err
+		}
+		executor = mcp
+
+	case "a2a":
+		executor = newA2AExecutor(r.client, cfg)
+
 	case "internal_sdk":
 		name, _ := cfg.EndpointConfig["sdk_name"].(string)
 		executor = r.sdk[name]
@@ -123,4 +134,25 @@ func (r *Registry) Build(target *tool.ExecutionConfig) (*BuiltTool, error) {
 		Executor:    validated,
 		InputSchema: inputSchema,
 	}, nil
+}
+
+// 把工具版本的认证配置转换为http请求头
+func authHeaders(auth map[string]any) map[string]string {
+	headers := make(map[string]string)
+
+	//支持单个认证请求头
+	if key, _ := auth["header"].(string); key != "" {
+		if value, ok := auth["value"].(string); ok {
+			headers[http.CanonicalHeaderKey(key)] = value
+		}
+	}
+
+	//同时支持多个请求头
+	extra, _ := auth["headers"].(map[string]any)
+	for key, raw := range extra {
+		if value, ok := raw.(string); ok && key != "" {
+			headers[http.CanonicalHeaderKey(key)] = value //http.CanonicalHeaderKey(key)规范化请求头名称
+		}
+	}
+	return headers
 }
