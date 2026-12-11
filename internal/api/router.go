@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
@@ -19,6 +20,29 @@ import (
 
 type ReadinessChecker interface {
 	Ping(ctx context.Context) error
+}
+
+// ReadinessChecks 让多个依赖共用一次就绪请求的时间预算。
+type ReadinessChecks []func(context.Context) error
+
+func (checks ReadinessChecks) Ping(ctx context.Context) error {
+	if len(checks) == 0 {
+		return errors.New("no readiness checks configured")
+	}
+
+	for _, check := range checks {
+		// 两秒总超时已用完时，直接结束本次检查。
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if check == nil {
+			return errors.New("readiness check is nil")
+		}
+		if err := check(ctx); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
 }
 
 type Services struct {

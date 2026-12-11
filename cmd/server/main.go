@@ -23,6 +23,7 @@ import (
 	"github.com/yz1qaq/asterflow/internal/runtime/engine"
 	"github.com/yz1qaq/asterflow/internal/runtime/llm"
 	"github.com/yz1qaq/asterflow/internal/runtime/promptcache"
+	"github.com/yz1qaq/asterflow/internal/runtime/sandbox"
 	"github.com/yz1qaq/asterflow/internal/runtime/tooling"
 )
 
@@ -114,9 +115,27 @@ func start() error {
 		return fmt.Errorf("initialize tool registry: %w", err)
 	}
 	toolRegistry.ConfigureVersionLoader(toolService)
-	executor.ConfigureTools(toolRegistry)
+	// 试跑 API 和 Agent 共用这个 Registry，也共用同一个 Runner 客户端。
+	runner, err := sandbox.NewClientWithTimeout(
+		cfg.SandboxRunnerURL,
+		cfg.SandboxRunnerToken,
+		cfg.SandboxRunnerTimeout,
+	)
+	if err != nil {
+		return fmt.Errorf("initialize sandbox runner client: %w", err)
+	}
+	toolRegistry.ConfigureSandbox(runner)
 
-	handler := api.NewRouter(pool, iamService, modelService, promptService, api.Services{
+	executor.ConfigureTools(toolRegistry)
+	checks := api.ReadinessChecks{
+		pool.Ping,
+		func(ctx context.Context) error {
+			return redisClient.Ping(ctx).Err()
+		},
+		runner.Check,
+	}
+
+	handler := api.NewRouter(checks, iamService, modelService, promptService, api.Services{
 		Agent:        agentService,
 		Conversation: conversationService,
 		Tool:         toolService,

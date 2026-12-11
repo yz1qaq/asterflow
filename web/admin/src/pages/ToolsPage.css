@@ -1,0 +1,170 @@
+.tools-page {
+  --tool-line: #dce1e8;
+  --tool-muted: #526072;
+  --tool-tint: #f7f8fa;
+  --tool-selection: #e9efff;
+  --tool-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  min-width: 0;
+}
+
+.tools-page .tools-heading { align-items: center; margin: 0 0 16px; }
+.tools-heading-context, .tools-scope, .tool-title-line, .tool-lab-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.tools-heading-context { flex-wrap: wrap; gap: 14px; }
+.tools-page .tools-heading h2.ant-typography { margin: 0; }
+.tools-scope {
+  border-left: 1px solid var(--tool-line);
+  padding-left: 14px;
+  color: var(--tool-muted);
+  font-size: 12px;
+}
+.tools-scope .ant-typography { font: 12px var(--tool-mono); }
+.tools-role { color: var(--tool-muted); }
+.tools-role::before { content: '·'; margin-right: 6px; }
+
+.tools-page .tool-workbench {
+  display: grid;
+  grid-template-columns: clamp(172px, 15vw, 218px) minmax(0, 1fr);
+  min-height: 525px;
+  overflow: clip;
+  border: 1px solid var(--tool-line);
+  border-radius: 8px;
+  background: #fff;
+}
+.tools-page .tool-workbench.is-catalog-closed { grid-template-columns: 38px minmax(0, 1fr); }
+.tools-page .tool-catalog {
+  position: relative;
+  min-width: 0;
+  padding: 10px;
+  background: var(--tool-tint);
+  border-right: 1px solid var(--tool-line);
+}
+.tools-page .tool-catalog .catalog-toggle {
+  position: absolute;
+  top: 10px;
+  right: 6px;
+  width: 28px;
+  height: 28px;
+  color: var(--tool-muted);
+}
+.tools-page .is-catalog-closed .catalog-toggle { right: 4px; }
+.tool-catalog-title, .tool-inspector-heading, .tool-panel-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.tools-page .tool-catalog-title { height: 28px; margin: 0 25px 10px 2px; }
+.tools-page .tool-catalog-title .ant-btn { width: 26px; height: 26px; color: var(--tool-muted); }
+.tools-page .tool-catalog-title h3, .tools-page .tool-panel-heading h4 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.tools-page .tool-catalog-title h3 span { margin-left: 4px; font: 11px var(--tool-mono); color: var(--tool-muted); }
+.tools-page .tool-catalog .ant-input-affix-wrapper { height: 30px; padding: 3px 8px; border-radius: 5px; font-size: 12px; }
+.tools-page .tool-catalog-list { display: grid; align-content: start; gap: 2px; max-height: 64vh; overflow: auto; margin-top: 10px; }
+.tools-page .tool-entry {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 8px 7px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  text-align: start;
+  color: var(--ink, #202632);
+  font: inherit;
+  cursor: pointer;
+}
+.tools-page .tool-entry:hover { background: #edf0f5; }
+.tools-page .tool-entry[aria-pressed="true"] { background: var(--tool-selection); color: var(--primary, #3359cc); }
+.tools-page .tool-entry:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.tools-page .tool-entry-label { display: grid; min-width: 0; gap: 2px; }
+.tools-page .tool-entry-label strong { font: 550 12px/17px var(--tool-mono); overflow-wrap: anywhere; }
+.tools-page .tool-entry-label small, .tools-page .tool-search-empty { color: var(--tool-muted); font-size: 11px; }
+.tools-page .tool-glyph { display: inline-flex; align-items: center; height: 18px; color: inherit; font-size: 14px; }
+.tools-page .tool-inspector { min-width: 0; padding: 18px 20px 20px; }
+.tools-page .tool-inspector > .ant-empty { margin: 108px auto; }
+.tools-page .tool-inspector-heading { align-items: flex-start; flex-wrap: wrap; }
+.tools-page .tool-inspector-heading > div:first-child { min-width: 0; }
+.tools-page .tool-title-line { flex-wrap: wrap; }
+.tools-page .tool-inspector-heading h3.ant-typography { margin: 0; font: 600 18px/26px var(--tool-mono); overflow-wrap: anywhere; }
+.tools-page .tool-kind, .tools-page .tool-syntax { color: var(--tool-muted); font-size: 12px; }
+.tools-page .tool-inspector-heading p { margin: 4px 0 0; color: var(--tool-muted); font-size: 13px; overflow-wrap: anywhere; }
+.tools-page .tool-inspector-heading .ant-btn { height: 29px; font-size: 12px; }
+.tools-page .tool-inspector .ant-tabs { min-width: 0; margin-top: 8px; }
+.tools-page .tool-inspector .ant-tabs-nav { margin: 0 0 14px; }
+.tools-page .tool-inspector .ant-tabs-tab { padding: 9px 0; font-size: 13px; }
+
+.tools-page .tool-lab { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.tools-page .tool-lab-editor, .tools-page .tool-lab-console { min-width: 0; border: 1px solid var(--tool-line); border-radius: 6px; overflow: clip; }
+.tools-page .tool-panel-heading {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--tool-line);
+  background: var(--tool-tint);
+  min-height: 34px;
+  box-sizing: border-box;
+}
+.tools-page .tool-panel-heading h4 { display: flex; align-items: center; gap: 7px; }
+.tools-page .tool-panel-heading h4 .anticon { color: var(--tool-muted); }
+.tools-page .tool-lab-actions { gap: 12px; }
+.tools-page .tool-lab-actions > span, .tools-page .tool-editor-status, .tools-page .tool-run-meta { font: 11px/17px var(--tool-mono); color: var(--tool-muted); }
+.tools-page .tool-lab-editor .ant-form-item { margin: 0; }
+.tools-page .tool-lab-editor .ant-form-item-explain-error { padding: 4px 12px; }
+.tools-page .tool-editor-content {
+  --tool-editor-height: clamp(220px, 28vh, 345px);
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+}
+.tools-page .tool-line-numbers, .tools-page .tool-trial-input {
+  box-sizing: border-box;
+  height: var(--tool-editor-height);
+  margin: 0;
+  font: 13px/22px var(--tool-mono);
+  tab-size: 4;
+}
+.tools-page .tool-line-numbers {
+  min-width: 38px;
+  padding: 10px 8px 10px 4px;
+  text-align: right;
+  user-select: none;
+  overflow: hidden;
+  color: #6c7686;
+  border-right: 1px solid #e9ecf2;
+  background: #fafbfc;
+}
+.tools-page textarea.tool-trial-input {
+  width: 100%;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  resize: none;
+  white-space: pre;
+  color: var(--ink, #202632);
+}
+.tools-page .tool-editor-content:focus-within { outline: 2px solid var(--focus); outline-offset: -2px; }
+.tools-page .tool-editor-status { padding: 3px 12px; border-top: 1px solid #e9ecf2; text-align: right; }
+.tools-page .tool-lab-console { padding: 0; }
+.tools-page .tool-console-idle, .tools-page .tool-console-output {
+  padding: 12px 14px;
+  min-height: 74px;
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--ink, #202632);
+  background: #fff;
+}
+.tools-page .tool-console-idle { color: var(--tool-muted); font-size: 13px; }
+.tools-page .tool-console-output { max-height: 240px; overflow: auto; font: 13px/1.65 var(--tool-mono); }
+.tools-page .tool-run-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 4px 12px; border-top: 1px solid var(--tool-line); }
+.tools-page .tool-run-meta code { white-space: normal; overflow-wrap: anywhere; }
+.tools-page .tool-lab-console .ant-alert { margin: 8px; }

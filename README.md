@@ -42,7 +42,7 @@ git diff --check
 
 ## 后端启动与检查
 
-本机需要make、Python3.9+及可用Go。Makefile以命令级固定Go1.26.6，不修改全局环境。当前要求ASTERFLOW_DATABASE_URL、ASTERFLOW_REDIS_URL，以及各自至少32字节的ASTERFLOW_JWT_SECRET_KEY和ASTERFLOW_CREDENTIAL_SECRET_KEY；先按下方本地PG说明准备可信的.env。
+本机需要make、Python3.9+及可用Go。Makefile以命令级固定Go1.26.6，不修改全局环境。当前要求ASTERFLOW_DATABASE_URL、ASTERFLOW_REDIS_URL，以及各自至少32字节的ASTERFLOW_JWT_SECRET_KEY和ASTERFLOW_CREDENTIAL_SECRET_KEY。平台与 Runner 另共用一枚至少 32 字节且不含空白的 ASTERFLOW_SANDBOX_RUNNER_TOKEN。先按下方本地PG说明准备可信的.env。
 
 一条命令完成编译、启动PG/Redis、应用迁移并同时启动后端与前端：
 
@@ -50,12 +50,17 @@ git diff --check
 make up
 ```
 
-`make up`、`make run`、`make migrate-*` 会自动加载 `.env`；直接用 `go run` 时仍需自行导出环境变量。分开执行时：
+另开一个终端在仓库根目录启动独立 Runner。两个命令都会加载 `.env`。新建本地环境时，可用 `openssl rand -hex 32` 生成 Runner Token 并填入 `.env`。
 
 ```bash
-set -a
-source .env
-set +a
+make sandbox-runner
+```
+
+Runner 需要可用的 Docker daemon，默认监听 `127.0.0.1:8081`。它会在开始监听前按归属标签清理残留容器，并检查 Python、Shell 镜像。共享 Docker daemon 时给每个 Runner 配置不同且重启时不变的 `ASTERFLOW_SANDBOX_RUNNER_ID`。管理端在 [127.0.0.1:15174](http://127.0.0.1:15174/)。
+
+分开启动平台与依赖时运行：
+
+```bash
 make db-up
 make migrate-up
 make run
@@ -68,7 +73,7 @@ curl -i http://127.0.0.1:18090/healthz
 curl -i http://127.0.0.1:18090/readyz
 ```
 
-PG正常时两者均200、text/plain、正文ok。/healthz仅存活；/readyz每次Ping数据库，最多2秒（依赖遵循ctx），失败503/not ready，不回显内部错误。POST为405，未知路径或尾斜杠为404。在服务终端Ctrl+C停止；SIGTERM同样触发最多5秒优雅关闭，超时关闭连接。普通Handler需配合context取消。
+API 存活时 `/healthz` 返回 200。 `/readyz` 在两秒内依次检查 PostgreSQL、Redis 和 Runner，全部正常时返回 200，任何依赖不可用时返回 503。两个终端分别用 Ctrl+C 停止。
 
 ```bash
 ASTERFLOW_HTTP_ADDR=127.0.0.1:18091 GIN_MODE=release make run
@@ -77,7 +82,7 @@ make build
 ./bin/asterflow
 ```
 
-首次先make web-install安装前端锁定依赖；make check执行文档、Go依赖一致性、race/vet/build及前端测试/类型检查/构建；build生成的bin目录已忽略。HTTP地址未设置时用默认，显式空白或非法host:port/端口1–65535以错误退出。数据库URL必需，启动连接失败退出1；Redis启动时Ping失败同样退出1（Prompt缓存跨进程失效依赖它）。运行期间的PG故障由readyz返回503，healthz仍报告存活；Redis不参与readyz。
+首次先make web-install安装前端锁定依赖；make check执行文档、Go依赖一致性、race/vet/build及前端测试/类型检查/构建；build生成的bin目录已忽略。HTTP地址未设置时用默认，显式空白或非法host:port/端口1–65535以错误退出。数据库URL必需，启动连接失败退出1；Redis启动时Ping失败同样退出1（Prompt缓存跨进程失效依赖它）。运行期间用 `/readyz` 检查依赖状态。
 
 ## 业务工具调用
 
@@ -95,6 +100,9 @@ flowchart LR
     Registry --> Tools
     Registry --> Validate["Schema 校验"]
     Validate --> SDK["internal SDK"]
+    Validate --> Code["code_execution · 沙箱执行器"]
+    Code -->|HTTP| Runner["独立 Sandbox Runner"]
+    Runner --> Docker["受限 Docker 容器 · Python / Shell"]
     Validate --> REST["REST 执行器 · 端点校验与请求"]
     REST --> Business["独立 Crossborder HTTP"]
     Business --> BusinessDB[("业务 PostgreSQL")]
@@ -103,7 +111,7 @@ flowchart LR
     Turn -->|SSE · 工具事件和回答| Web
 ```
 
-见[独立业务启动说明](crossborder/README.md)和[G07 验收记录](docs/delivery/G07-VERIFICATION.md)。
+见[独立业务启动说明](crossborder/README.md)、[G07 验收记录](docs/delivery/G07-VERIFICATION.md)和[G08 验收记录](docs/delivery/G08-VERIFICATION.md)。
 
 ## 当前启动与退出路径
 
@@ -112,10 +120,10 @@ flowchart TD
     A[main] --> B[start: 配置 / 信号ctx]
     B --> C[postgres.Open: 5秒检查]
     C -->|失败| X[错误返回 / 退出1]
-    C -->|成功| D[NewRouter: 注入pool]
+    C -->|成功| D[NewRouter: 注入 PG / Redis / Runner 探针]
     D --> E[run: HTTP监听 / Serve]
     E --> H[healthz: 存活200]
-    E --> R[readyz: request ctx / 2秒Ping]
+    E --> R[readyz: 三项探针 / 2秒总超时]
     R -->|正常| OK[200 ok]
     R -->|失败| NO[503 not ready]
     SIG[SIGINT / SIGTERM] --> F[ctx取消]
