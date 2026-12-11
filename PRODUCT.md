@@ -14,7 +14,7 @@ AsterFlow提供按空间授权的Agent配置与运行管理。当前按已实现
 
 ## Brand Personality
 
-沿用用户已确认的蓝白工作台和顶部导航：清晰、柔和、一致。复用现有Ant Design控件，不另做视觉重设计。
+采用浅色开发者控制台。左侧导航可折叠，主区优先留给编辑、试跑和结果。复用 Ant Design 控件，使用钴蓝标识选中项与主操作。
 
 ## Anti-references
 

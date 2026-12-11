@@ -1,8 +1,10 @@
 import axios from 'axios'
 import { useEffect, useRef, useState } from 'react'
-import { Alert, App, Button, Empty, Form, Input, Modal, Select, Skeleton, Space, Table, Tag, Typography } from 'antd'
+import { Alert, App, Button, Empty, Form, Input, Modal, Select, Skeleton, Space, Table, Badge, Typography } from 'antd'
 import { PlusOutlined, ReloadOutlined } from '@ant-design/icons'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { readStringField } from '@/components/ChatComposer'
+import { ResourceBrowser, ResourceHeading } from '@/components/ResourceBrowser'
 import { VersionEnvironmentTags } from '@/components/VersionEnvironmentTags'
 import { Link, Redirect, useLocation } from 'wouter'
 import { getWorkspaceContext, getWorkspaceSelectionError, isWorkspaceUnavailable } from '@/api/iam'
@@ -14,6 +16,7 @@ import { canWriteConversations } from '@/api/conversations'
 import { listWorkspaceProfileVersions } from '@/api/modelBindings'
 import { listModelProfiles } from '@/api/modelProfiles'
 import { listPrompts } from '@/api/prompts'
+import { listKBs } from '@/api/kb'
 import { listTools, listToolVersions } from '@/api/tools'
 import { isSessionValid, useAuthStore } from '@/store/authStore'
 
@@ -25,13 +28,21 @@ const versionsKey = ({ userID, workspaceID }: Scope, agentID: string) => ['agent
 const envsKey = ({ userID, workspaceID }: Scope, agentID: string) => ['agent-envs', userID, workspaceID, agentID]
 const timeLabel = (value: string) => Number.isNaN(Date.parse(value)) ? '—' : new Date(value).toLocaleString('zh-CN', { hour12: false })
 const ENVS = ['dev', 'staging', 'prod']
-const TEMPLATES = ['general', 'customer_support', 'internal_copilot']
+const TEMPLATE_NAMES: Record<string, string> = { general: '通用助手', customer_support: '客服助手', internal_copilot: '内部协作助手' }
 
-function snapshotToolIDs(snapshotJSON?: string): string[] {
+function readableSnapshot(raw: string) {
+  try {
+    return JSON.stringify(JSON.parse(raw), null, 2)
+  } catch {
+    return raw
+  }
+}
+
+function snapshotIDs(snapshotJSON: string | undefined, key: 'tool_ids' | 'kb_ids'): string[] {
   if (!snapshotJSON) return []
   try {
-    const snapshot = JSON.parse(snapshotJSON) as { tool_ids?: unknown } | null
-    if (Array.isArray(snapshot?.tool_ids)) return snapshot.tool_ids.filter((id): id is string => typeof id === 'string')
+    const ids: unknown = JSON.parse(snapshotJSON)?.[key]
+    if (Array.isArray(ids)) return ids.filter((id): id is string => typeof id === 'string')
   } catch {
     // 旧快照缺少可用的工具字段时，表单从空选择开始。
   }
@@ -87,10 +98,12 @@ export function AgentsPage() {
   const [, navigate] = useLocation()
   if (!isSessionValid(session) || !session.user || !session.token) return <Redirect to="/login" />
   return <section aria-labelledby="agents-heading">
-    <div className="page-heading"><Typography.Title level={2} id="agents-heading">Agent 管理</Typography.Title></div>
     {session.workspaceId ? <WorkspaceAgents key={`${session.token}:${session.user.id}:${session.workspaceId}`}
       scope={{ userID: session.user.id, token: session.token, workspaceID: session.workspaceId }} />
-      : <Empty description="请先选择工作空间"><Button type="primary" onClick={() => navigate('/workspaces')}>前往选择空间</Button></Empty>}
+      : <>
+        <ResourceHeading id="agents-heading" title="Agent 管理" />
+        <Empty description="请先选择工作空间"><Button type="primary" onClick={() => navigate('/workspaces')}>前往选择空间</Button></Empty>
+      </>}
   </section>
 }
 
@@ -130,18 +143,17 @@ function WorkspaceAgents({ scope }: { scope: Scope }) {
       throw error
     }
   }
-  if (access === 'checking' || !context.isFetchedAfterMount || context.isPending) return <div aria-label="正在确认空间权限"><Skeleton active /></div>
-  if (access === 'denied' || context.isError) return <Alert role="alert" type="error" showIcon
+  const heading = <ResourceHeading id="agents-heading" title="Agent 管理" workspaceID={scope.workspaceID}
+    role={context.isFetchedAfterMount && context.isSuccess && !access ? context.data.workspace_role : undefined} />
+  if (access === 'checking' || !context.isFetchedAfterMount || context.isPending) return <>{heading}<div aria-label="正在确认空间权限"><Skeleton active /></div></>
+  if (access === 'denied' || context.isError) return <>{heading}<Alert role="alert" type="error" showIcon
     message={context.isError ? getWorkspaceSelectionError(context.error) : '当前无法访问 Agent，请重新确认空间权限'}
-    action={<Button onClick={() => void recheckAccess()}>重新确认</Button>} />
+    action={<Button onClick={() => void recheckAccess()}>重新确认</Button>} /></>
   const writable = canWriteAgents(context.data.workspace_role)
   const deletable = canDeleteAgents(context.data.workspace_role)
   const chatAllowed = canWriteConversations(context.data.workspace_role)
   return <>
-    <div className="workspace-current model-workspace" aria-label="Agent 管理当前空间"><Space wrap>
-      <Typography.Text strong>当前空间</Typography.Text><Typography.Text className="workspace-id" copyable>{scope.workspaceID}</Typography.Text>
-      <Tag color="blue">空间角色：{context.data.workspace_role}</Tag>
-    </Space></div>
+    {heading}
     <AgentPanel key={`${writable}:${deletable}`} scope={scope} writable={writable} deletable={deletable}
       chatAllowed={chatAllowed} request={request} />
   </>
@@ -171,6 +183,11 @@ function AgentPanel({ scope, writable, deletable, chatAllowed, request }: {
     queryFn: ({ signal }) => request(signal, () => listPrompts(workspaceID, signal)),
   })
   const editingVersion = creating || Boolean(appending)
+  const knowledgeBases = useQuery({
+    queryKey: ['agent-kb-options', scope.userID, workspaceID],
+    enabled: writable && editingVersion, retry: false,
+    queryFn: ({ signal }) => request(signal, () => listKBs(workspaceID, signal)),
+  })
   const tools = useQuery({
     queryKey: ['agent-bindable-tools', scope.userID, workspaceID],
     enabled: writable && editingVersion, retry: false,
@@ -199,7 +216,7 @@ function AgentPanel({ scope, writable, deletable, chatAllowed, request }: {
     value: version.id,
     label: `${profileNames.get(version.profile_id) ?? version.profile_id} · v${version.version}`,
   }))
-  const current = agents.isSuccess ? agents.data.find(agent => agent.id === selected) : undefined
+  const current = agents.isSuccess ? (agents.data.find(agent => agent.id === selected) ?? agents.data[0]) : undefined
   const versions = useQuery({ queryKey: versionsKey(scope, current?.id ?? ''), enabled: Boolean(current),
     retry: false, refetchOnMount: 'always', queryFn: ({ signal }) => request(signal, () => listAgentVersions(workspaceID, current!.id, signal)) })
   const envs = useQuery({ queryKey: envsKey(scope, current?.id ?? ''), enabled: Boolean(current),
@@ -208,7 +225,8 @@ function AgentPanel({ scope, writable, deletable, chatAllowed, request }: {
   function openCreate() { form.resetFields(); setError(''); setCreating(true) }
   function openAppend(agent: Agent) {
     form.resetFields()
-    form.setFieldValue('tool_ids', snapshotToolIDs(versions.data?.[0]?.snapshot_json))
+    const snapshot = versions.data?.[0]?.snapshot_json
+    form.setFieldsValue({ tool_ids: snapshotIDs(snapshot, 'tool_ids'), kb_ids: snapshotIDs(snapshot, 'kb_ids') })
     setError('')
     setAppending(agent)
   }
@@ -234,7 +252,7 @@ function AgentPanel({ scope, writable, deletable, chatAllowed, request }: {
   }
   async function save(values: {
     name?: string; description?: string; template?: string; system_prompt?: string
-    user_prompt_id?: string; model_profile_version_id?: string; tool_ids?: string[]; env?: string
+    user_prompt_id?: string; model_profile_version_id?: string; tool_ids?: string[]; kb_ids?: string[]; env?: string
   }) {
     if (!writable) return
     const body = {
@@ -242,11 +260,13 @@ function AgentPanel({ scope, writable, deletable, chatAllowed, request }: {
       user_prompt_id: values.user_prompt_id,
       model_profile_version_id: values.model_profile_version_id,
       tool_ids: values.tool_ids,
+      kb_ids: values.kb_ids,
     }
     if (creating) {
       const created = await run(signal => createAgent(workspaceID, { name: values.name ?? '', description: values.description, template: values.template, ...body }, signal))
       if (created) {
         const { agent } = created as { agent: Agent }
+        qc.setQueryData<Agent[]>(agentsKey(scope), rows => [agent, ...(rows ?? []).filter(row => row.id !== agent.id)])
         setCreating(false); setSelected(agent.id)
         void message.success('Agent 与 v1 已创建')
         void qc.invalidateQueries({ queryKey: agentsKey(scope) })
@@ -297,49 +317,63 @@ function AgentPanel({ scope, writable, deletable, chatAllowed, request }: {
     void message.success('Agent 已删除')
   }
 
+  const actions = <Space size={6} wrap>
+    <Button aria-label="刷新 Agent 列表" title="刷新 Agent 列表" icon={<ReloadOutlined />}
+      loading={agents.isFetching} onClick={() => void agents.refetch()} />
+    {writable && <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>新建 Agent</Button>}
+  </Space>
+
   return <section aria-label="Agent 列表">
-    <div className="model-section-heading version-list-toolbar">
-      <Space wrap><Button icon={<ReloadOutlined />} loading={agents.isFetching} onClick={() => void agents.refetch()}>刷新</Button>
-        {writable && <Button icon={<PlusOutlined />} onClick={openCreate}>新建 Agent</Button>}</Space></div>
-    {agents.isError ? <Alert role="alert" type="error" showIcon message={getAgentError(agents.error)} />
-      : <Table<Agent> rowKey="id" dataSource={agents.data ?? []} loading={agents.isFetching} scroll={{ x: 720 }}
-        pagination={{ pageSize: 10, hideOnSinglePage: true }} locale={{ emptyText: <Empty description="当前空间暂无 Agent" /> }}
-        columns={[
-          { title: '名称', render: (_, row) => {
-            const description = [row.description, row.template !== 'general' ? row.template : ''].filter(Boolean).join(' · ')
-            return <Space direction="vertical" size={2}><Typography.Text strong>{row.name}</Typography.Text>
-              {description && <Typography.Text type="secondary">{description}</Typography.Text>}</Space>
-          } },
-          { title: '创建时间', dataIndex: 'created_at', width: 185, render: timeLabel },
-          { title: '操作', width: 145, render: (_, row) => <Space>
-            <Button size="small" type={selected === row.id ? 'primary' : 'default'}
-              onClick={() => setSelected(row.id)} aria-label={`查看 Agent ${row.name}`}>查看</Button>
-            {deletable && <Button size="small" danger aria-label={`删除 Agent ${row.name}`}
-              onClick={() => { setError(''); setToDelete(row) }}>删除</Button>}
-          </Space> },
-        ]} />}
-    {current && <section aria-label={`${current.name} 详情`} className="prompt-detail">
-      <div className="model-section-heading"><Typography.Title level={4}>{current.name} · 版本</Typography.Title>
-        {writable && <Button disabled={!versions.isSuccess} onClick={() => openAppend(current)}>追加版本</Button>}</div>
-      {envs.isError && <Alert className="version-env-alert" role="alert" type="warning" showIcon message="无法读取发布环境"
-        action={<Button size="small" onClick={() => void envs.refetch()}>重试</Button>} />}
-      {versions.isError ? <Alert role="alert" type="error" showIcon message={getAgentError(versions.error)}
-        action={<Button size="small" onClick={() => void versions.refetch()}>重试</Button>} />
-        : <Table<AgentVersion> rowKey="id" dataSource={versions.data ?? []} loading={versions.isFetching || envs.isPending}
-          pagination={{ pageSize: 8, hideOnSinglePage: true }} locale={{ emptyText: <Empty description="暂无版本" /> }}
-          columns={[
-            { title: '版本', width: 240, render: (_, row) => <VersionEnvironmentTags version={row.version} versionID={row.id}
-              bindings={envs.isSuccess ? envs.data : undefined} /> },
-            { title: '配置', render: (_, row) => <details className="agent-version-snapshot">
-              <summary>查看快照</summary><pre className="prompt-text">{row.snapshot_json}</pre>
-            </details> },
-            { title: '创建时间', dataIndex: 'created_at', width: 185, render: timeLabel },
-            { title: '操作', width: 185, render: (_, row) => <Space>
-              {chatAllowed && <Link href={`/chat?${new URLSearchParams({ agent_id: row.agent_id, agent_version_id: row.id })}`}>前往聊天</Link>}
-              {writable && <Button size="small" onClick={() => openPublish(row)}>发布</Button>}
-            </Space> },
-          ]} />}
-    </section>}
+    {agents.isError ? <Alert role="alert" type="error" showIcon message={getAgentError(agents.error)}
+      action={<Button onClick={() => void agents.refetch()}>重试</Button>} />
+      : <ResourceBrowser label="Agent" items={(agents.data ?? []).map(agent => ({
+        id: agent.id, name: agent.name, description: agent.description || TEMPLATE_NAMES[agent.template] || agent.template,
+      }))} selectedId={current?.id} onSelect={setSelected} pageSize={10} actions={actions}
+        loading={agents.isPending} emptyText="当前空间暂无 Agent">
+        {current ? <section aria-label={`${current.name} 详情`}>
+          <div className="resource-detail-heading">
+            <div>
+              <Typography.Title level={3}>{current.name}</Typography.Title>
+              <div className="resource-detail-meta">
+                {[TEMPLATE_NAMES[current.template] || current.template, `创建于 ${timeLabel(current.created_at)}`].filter(Boolean).join(' · ')}
+              </div>
+            </div>
+            <Space wrap size={6}>
+              {writable && <Button icon={<PlusOutlined />} disabled={!versions.isSuccess} onClick={() => openAppend(current)}>追加版本</Button>}
+              {deletable && <Button danger aria-label={`删除 Agent ${current.name}`}
+                onClick={() => { setError(''); setToDelete(current) }}>删除</Button>}
+            </Space>
+          </div>
+          {current.description && <Typography.Paragraph>{current.description}</Typography.Paragraph>}
+          {envs.isError && <Alert className="version-env-alert" role="alert" type="warning" showIcon message="无法读取发布环境"
+            action={<Button size="small" onClick={() => void envs.refetch()}>重试</Button>} />}
+          {versions.isError ? <Alert role="alert" type="error" showIcon message={getAgentError(versions.error)}
+            action={<Button size="small" onClick={() => void versions.refetch()}>重试</Button>} />
+            : <Table<AgentVersion> key={current.id} rowKey="id" size="small" dataSource={versions.data ?? []}
+              loading={versions.isPending || envs.isPending} pagination={{ pageSize: 8, hideOnSinglePage: true }} scroll={{ x: 540 }}
+              locale={{ emptyText: <Empty description="暂无版本" /> }}
+              expandable={{
+                columnTitle: '配置', columnWidth: 54,
+                expandIcon: ({ expanded, onExpand, record }) => <Button type="link" size="small" aria-expanded={expanded}
+                  aria-label={`${expanded ? '收起' : '查看'} v${record.version} 快照`}
+                  onClick={event => onExpand(record, event)}>{expanded ? '收起' : '快照'}</Button>,
+                expandedRowRender: row => <pre className="prompt-text">{readableSnapshot(row.snapshot_json)}</pre>,
+              }}
+              columns={[
+                { title: '版本 / 环境', render: (_, row) => <VersionEnvironmentTags version={row.version} versionID={row.id}
+                  bindings={envs.isSuccess ? envs.data : undefined} /> },
+                { title: '模型', render: (_, row) => readStringField(row.snapshot_json, 'model_profile_version_id')
+                  ? <Badge status="success" text="已配置" /> : <Badge status="default" text="未配置" /> },
+                { title: '创建时间', dataIndex: 'created_at', render: timeLabel },
+                Table.EXPAND_COLUMN,
+                ...((writable || chatAllowed) ? [{ title: '操作', render: (_: unknown, row: AgentVersion) => <Space size={10}>
+                  {chatAllowed && readStringField(row.snapshot_json, 'model_profile_version_id') &&
+                    <Link href={`/chat?${new URLSearchParams({ agent_id: row.agent_id, agent_version_id: row.id })}`}>前往聊天</Link>}
+                  {writable && <Button size="small" onClick={() => openPublish(row)}>发布</Button>}
+                </Space> }] : []),
+              ]} />}
+        </section> : null}
+      </ResourceBrowser>}
     {writable && <Modal title={creating ? '新建 Agent' : appending ? `追加版本到 ${appending.name}` : publishing ? `发布 v${publishing.version}` : ''}
       open={creating || Boolean(appending) || Boolean(publishing)} onCancel={closeModal} onOk={() => form.submit()} okText={publishing ? '发布' : '保存'} cancelText="取消"
       confirmLoading={busy} cancelButtonProps={{ disabled: busy }} closable={!busy} keyboard={!busy} maskClosable={!busy}>
@@ -349,7 +383,7 @@ function AgentPanel({ scope, writable, deletable, chatAllowed, request }: {
           <Form.Item name="name" label="名称" rules={[{ required: true, message: '请输入名称' }]}><Input /></Form.Item>
           <Form.Item name="description" label="描述"><Input /></Form.Item>
           <Form.Item name="template" label="模板类型" initialValue="general">
-            <Select options={TEMPLATES.map(value => ({ value, label: value }))} />
+            <Select options={Object.entries(TEMPLATE_NAMES).map(([value, label]) => ({ value, label }))} />
           </Form.Item>
         </>}
         {(creating || appending) && <Form.Item name="system_prompt" label="系统提示词（字面量）" initialValue="">
@@ -372,6 +406,13 @@ function AgentPanel({ scope, writable, deletable, chatAllowed, request }: {
           <Select mode="multiple" showSearch optionFilterProp="label" placeholder="选择已发布工具"
             loading={tools.isFetching} disabled={busy || tools.isPending || tools.isError}
             options={tools.isError ? [] : tools.data ?? []} notFoundContent="当前空间暂无已发布工具" />
+        </Form.Item>}
+        {editingVersion && <Form.Item name="kb_ids" label="允许检索的知识库"
+          extra={knowledgeBases.isError && <Button type="link" onClick={() => void knowledgeBases.refetch()}>加载失败，重试</Button>}>
+          <Select mode="multiple" showSearch optionFilterProp="label" placeholder="选择当前空间的知识库"
+            loading={knowledgeBases.isFetching} disabled={busy || knowledgeBases.isPending || knowledgeBases.isError}
+            options={(knowledgeBases.data ?? []).map(kb => ({ value: kb.id, label: kb.name }))}
+            notFoundContent="当前空间暂无知识库" />
         </Form.Item>}
         {publishing && <Form.Item name="env" label="目标环境" rules={[{ required: true, message: '请选择环境' }]} initialValue="dev">
           <Select options={ENVS.map(value => ({ value, label: value }))} />

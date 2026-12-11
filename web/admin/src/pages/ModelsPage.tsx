@@ -7,6 +7,7 @@ import { Redirect, useLocation } from 'wouter'
 import { getWorkspaceContext, getWorkspaceSelectionError, isWorkspaceUnavailable } from '@/api/iam'
 import { canManageModelAccounts, createModelAccount, deleteModelAccount, getModelAccountError, listModelAccounts, rotateModelAccountAPIKey, testModelAccount, type CreateModelAccountRequest, type ModelAccount } from '@/api/model'
 import { ModelBindingsPanel } from '@/components/ModelBindingsPanel'
+import { ResourceHeading } from '@/components/ResourceBrowser'
 import { ModelProfilesPanel } from '@/components/ModelProfilesPanel'
 import { ModelDeploymentsPanel } from '@/components/ModelDeploymentsPanel'
 import { isSessionValid, useAuthStore } from '@/store/authStore'
@@ -46,11 +47,7 @@ function WorkspaceModels({ userID, token, workspaceID }: { userID: string; token
   if (context.isError || !context.data) return <Alert role="alert" type="error" showIcon message={getWorkspaceSelectionError(context.error)}
     action={<Button onClick={() => void context.refetch()}>重新确认</Button>} />
   return <section aria-labelledby="models-heading">
-    <div className="page-heading"><Typography.Title level={2} id="models-heading">模型管理</Typography.Title></div>
-    <div className="workspace-current model-workspace" aria-label="模型管理当前空间"><Space wrap>
-      <Typography.Text strong>当前空间</Typography.Text><Typography.Text className="workspace-id" copyable>{workspaceID}</Typography.Text>
-      <Tag color="blue">空间角色：{context.data.workspace_role}</Tag>
-    </Space></div>
+    <ResourceHeading id="models-heading" title="模型管理" workspaceID={workspaceID} role={context.data.workspace_role} />
     <Tabs className="model-config-tabs" activeKey={activeTab} onChange={setActiveTab} destroyOnHidden items={[
       { key: 'accounts', label: '供应商账户', children: <AccountsPanel userID={userID} token={token} workspaceID={workspaceID} role={context.data.workspace_role} /> },
       { key: 'deployments', label: '模型部署', children: <ModelDeploymentsPanel userID={userID} token={token} workspaceID={workspaceID} role={context.data.workspace_role} onChooseAccounts={() => setActiveTab('accounts')} /> },

@@ -17,10 +17,20 @@ type Scope = { userID: string; workspaceID: string; token: string }
 const endpointExamples: Record<ToolSource, string> = {
   rest_api: '{"url":"https://api.example.com/orders","method":"POST"}',
   mcp_server: JSON.stringify({ transport: 'streamable_http', url: '', tool_name: 'get_order' }, null, 2),
-  internal_sdk: '{}',
+  internal_sdk: JSON.stringify({ sdk_name: 'search_knowledge_base' }, null, 2),
   code_execution: '{}',
   a2a: '{"card_url":"https://api.example.com/.well-known/agent-card.json"}',
 }
+
+const kbSearchSchema = JSON.stringify({
+  type: 'object',
+  properties: {
+    kb_id: { type: 'string', description: '要检索的知识库 ID' },
+    query: { type: 'string', minLength: 1, description: '检索问题' },
+    top_k: { type: 'integer', minimum: 1, maximum: 50 },
+  },
+  required: ['kb_id', 'query'],
+}, null, 2)
 
 function accessDenied(error: unknown) {
   return axios.isAxiosError(error) && error.response?.status === 403
@@ -634,6 +644,10 @@ function CreateToolModal({ saving, error, onSave, onClose }: {
       <Form.Item name="source_type" label="来源类型" rules={[{ required: true }]}>
         <Select onChange={() => form.setFieldValue('auth_config', '')} options={Object.entries(TOOL_SOURCES).map(([value, label]) => ({ value, label }))} />
       </Form.Item>
+      {source === 'internal_sdk' && <Button type="link" onClick={() => form.setFieldsValue({
+        name: form.getFieldValue('name') || 'search_knowledge_base', endpoint_config: endpointExamples.internal_sdk,
+        schema_json: kbSearchSchema, description: form.getFieldValue('description') || '检索所选知识库并返回相关片段及来源',
+      })}>填入知识库检索配置</Button>}
       <Form.Item name="description" label="工具描述"><Input.TextArea rows={2} /></Form.Item>
       {source === 'code_execution' ? <CodeLanguageField /> : <>
         <Form.Item name="schema_json" label="参数 Schema" rules={[{ required: true, whitespace: true }, jsonObjectRule]}>

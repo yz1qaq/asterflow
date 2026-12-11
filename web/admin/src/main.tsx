@@ -13,7 +13,7 @@ const queryClient = new QueryClient({
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <ConfigProvider locale={zhCN} theme={{ token: { colorPrimary: '#3f5fce', colorInfo: '#3f5fce', colorSuccess: '#287956', colorText: '#24314d', colorTextSecondary: '#62718a', colorBorder: '#e4e9f4', borderRadius: 10, controlHeight: 36, fontSize: 14, fontFamily: '-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, Microsoft YaHei, sans-serif' } }}>
+    <ConfigProvider locale={zhCN} theme={{ token: { colorPrimary: '#3359cc', colorInfo: '#3359cc', colorSuccess: '#287956', colorText: '#202632', colorTextSecondary: '#596477', colorBorder: '#dce1e8', borderRadius: 6, controlHeight: 32, fontSize: 14, fontFamily: '-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, Microsoft YaHei, sans-serif' } }}>
       <QueryClientProvider client={queryClient}>
         <AntApp><App /></AntApp>
       </QueryClientProvider>

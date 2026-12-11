@@ -35,6 +35,7 @@ export interface AgentVersionInput {
   prompt_env?: string
   model_profile_version_id?: string
   tool_ids?: string[]
+  kb_ids?: string[]
   generation_config?: Record<string, unknown>
 }
 
@@ -94,6 +95,7 @@ function versionBody(input: AgentVersionInput) {
     prompt_env: input.prompt_env ?? 'dev',
     model_profile_version_id: input.model_profile_version_id ?? '',
     ...(input.tool_ids?.length ? { tool_ids: input.tool_ids } : {}),
+    ...(input.kb_ids?.length ? { kb_ids: input.kb_ids } : {}),
     generation_config: input.generation_config ?? {},
   }
 }

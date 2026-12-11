@@ -18,6 +18,7 @@ type Tool struct {
 type ToolIdentity struct {
 	ToolID    string
 	VersionID string
+	KBScoped  bool `json:"-"` // 执行时需要校验本次会话可访问的知识库。
 }
 
 type ToolVersion struct {

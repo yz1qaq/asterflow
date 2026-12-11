@@ -8,17 +8,19 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/yz1qaq/asterflow/internal/api/middleware"
+	"github.com/yz1qaq/asterflow/internal/platform/kb"
 	"github.com/yz1qaq/asterflow/internal/platform/tool"
 	"github.com/yz1qaq/asterflow/internal/runtime/tooling"
 )
 
 type ToolHandler struct {
-	service  *tool.Service
-	registry *tooling.Registry
+	service   *tool.Service
+	registry  *tooling.Registry
+	knowledge *kb.Service
 }
 
-func NewToolHandler(service *tool.Service, registry *tooling.Registry) *ToolHandler {
-	return &ToolHandler{service: service, registry: registry}
+func NewToolHandler(service *tool.Service, registry *tooling.Registry, knowledge *kb.Service) *ToolHandler {
+	return &ToolHandler{service: service, registry: registry, knowledge: knowledge}
 }
 
 func (h *ToolHandler) ListTools(c *gin.Context) {
@@ -140,6 +142,25 @@ func (h *ToolHandler) TestTool(c *gin.Context) {
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
+	}
+
+	// 试跑不会经过 Agent 的批次中间件，读取正文前单独校验当前空间。
+	if built.KBScoped {
+		var input struct {
+			KBID string `json:"kb_id"`
+		}
+		if err := json.Unmarshal(body.Input, &input); err != nil || input.KBID == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "valid kb_id is required"})
+			return
+		}
+		if h.knowledge == nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "knowledge base service unavailable"})
+			return
+		}
+		if err := h.knowledge.EnsureKBWorkspace(ctx, input.KBID, workspaceID); err != nil {
+			writeKBError(c, err)
+			return
+		}
 	}
 
 	start := time.Now()

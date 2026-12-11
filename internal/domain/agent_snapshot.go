@@ -12,6 +12,7 @@ type AgentSnapshot struct {
 	GenerationConfig      GenerationConfig `json:"generation_config"`
 	ToolIDs               []string         `json:"tool_ids,omitempty"`
 	ToolVersionIDs        []string         `json:"tool_version_ids,omitempty"`
+	KBIDs                 []string         `json:"kb_ids,omitempty"`
 }
 
 type PromptSelection struct {

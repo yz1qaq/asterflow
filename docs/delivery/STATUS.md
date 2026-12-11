@@ -4,7 +4,7 @@ G04 提示词治理由 [PR #15](https://github.com/yz1qaq/asterflow/pull/15) 合
 
 | 项目 | 当前事实 |
 | --- | --- |
-| 本地 | `feat/ENG-019-sandbox`，基于 G07 合并提交 `a195f3d` |
+| 交付分支 | `codex/g10-knowledge-base`，依次基于 G09、G08 |
 | 已合并 | 设计 PR #3、基础工程 PR #4/#6/#8、G01 PR #10、G02 PR #12、G03 PR #14、G04 PR #15、G05 PR #16、G06 初版 PR #17 与补充 PR #18、G07 PR #19 |
 | G03 最终验证 | head 40e1cd8 的 Documentation、Go、Web CI 与独立 AI 复审通过；Squash 结果与该 head 的树相同 |
 | 数据库 | 2026-11-24 只读实查开发库为 version=11、dirty=false |
@@ -12,10 +12,11 @@ G04 提示词治理由 [PR #15](https://github.com/yz1qaq/asterflow/pull/15) 合
 | G04 历史范围 | 版本/环境指针/发布/回滚/操作记录、diff、实验与灰度（含多变体）、事件时间线、Redis 跨进程失效均已完成；隔离 PG+Redis、双进程与桌面验收通过 |
 | G06 交付 | 统一 Eino ADK、Gateway 主备、续租、多轮与首轮模板、SSE / Go 同步聚合和桌面联调已完成本地验收。见 [G06 验收](G06-VERIFICATION.md) |
 | G07 验收 | 双 Go 模块隔离 PostgreSQL race、前端构建和桌面双工具流程通过。见 [G07 验收](G07-VERIFICATION.md) |
-| G08 本地验收 | 独立 Runner、真实 Docker 执行与归属回收、代码工具试跑及发布、Agent 调用与刷新回读通过。待 PR、远程 CI 与合并。见 [G08 验收](G08-VERIFICATION.md) |
+| G08 本地验收 | 独立 Runner、真实 Docker 执行与归属回收、代码工具试跑及发布、Agent 调用与刷新回读通过。已提交 [PR #20](https://github.com/yz1qaq/asterflow/pull/20)，待评审与合并。见 [G08 验收](G08-VERIFICATION.md) |
 | G09 MCP 本地验收 | HTTP 工具试跑与发布、Agent 调用、隔离 stdio 和中断清理通过。[ENG-020 验收](ENG-020-VERIFICATION.md) |
 | G09 A2A 本地验收 | Agent Card 发现、JSON-RPC SendMessage、发布绑定、桌面回读通过。[ENG-021 验收](ENG-021-VERIFICATION.md) |
-| 下一步 | G10 知识库摄取、检索与 Agent 绑定。 |
+| G10 本地验收 | Markdown 异步摄取、三模式检索、SDK 试跑与空间校验、Agent 聊天及历史回读通过。[验收记录](G10-VERIFICATION.md) |
+| 下一步 | G11 Skills，ENG-024–025；G10 的远程评审与合并另行跟踪。 |
 | 已知非阻断项 | 共享框架 chunk 约 562.6 kB；G01 用户列表同时间稳定排序建议保留 |
 
 [路线图](ROADMAP.md) · [G03 验收记录](G03-VERIFICATION.md) · [G04 开发任务](../tasks/G04-prompt-governance.md) · [G04 验收记录](G04-VERIFICATION.md)。

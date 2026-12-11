@@ -96,7 +96,13 @@ func (s *Service) RunTurn(
 		)
 	}
 
-	snapshot, err := s.loadAgentSnapshot(turnCtx, conv)
+	if s.agentsChecker == nil {
+		return nil, fmt.Errorf("agent resolver is not configured")
+	}
+	// 会话固定了版本，每一轮都按这个版本重新核对知识库。
+	snapshot, err := s.agentsChecker.GetRuntimeSnapshot(
+		turnCtx, conv.WorkspaceID, conv.AgentID, conv.AgentVersionID,
+	)
 	if cause := context.Cause(turnCtx); cause != nil {
 		return nil, cause
 	}
@@ -116,6 +122,7 @@ func (s *Service) RunTurn(
 	result, err := s.engine.Run(turnCtx, engine.RunInput{
 		AgentVersionID:      conv.AgentVersionID,
 		ToolVersionIDs:      snapshot.ToolVersionIDs,
+		KBIDs:               snapshot.KBIDs,
 		TurnRevision:        revision,
 		WorkspaceID:         workspaceID,
 		ConversationID:      conv.ID,
@@ -198,25 +205,4 @@ func (s *Service) RunTurn(
 	}
 
 	return assistantMessage, nil
-}
-
-func (s *Service) loadAgentSnapshot(
-	ctx context.Context, conv *domain.Conversation,
-) (domain.AgentSnapshot, error) {
-	var snapshot domain.AgentSnapshot
-	if s.agentsChecker == nil {
-		return snapshot, fmt.Errorf("agent resolver is not configured")
-	}
-
-	// 同时核对工作空间、Agent 和会话保存的 Agent 版本。
-	version, err := s.agentsChecker.GetOwnedVersion(
-		ctx, conv.WorkspaceID, conv.AgentID, conv.AgentVersionID,
-	)
-	if err != nil {
-		return snapshot, err
-	}
-	if err := json.Unmarshal([]byte(version.SnapshotJSON), &snapshot); err != nil {
-		return snapshot, fmt.Errorf("decode agent snapshot: %w", err)
-	}
-	return snapshot, nil
 }

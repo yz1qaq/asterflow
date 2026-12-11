@@ -129,7 +129,7 @@ var errModelStart = errors.New("start model stream")
 
 func runADK(
 	ctx context.Context, chatModel model.BaseChatModel, system string, messages []*schema.Message,
-	tools []einotool.BaseTool, sendToolEvent func(EventType, any) error, onDelta func(string) error,
+	tools []einotool.BaseTool, policy kbToolPolicy, sendToolEvent func(EventType, any) error, onDelta func(string) error,
 ) (*RunResult, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -144,10 +144,12 @@ func runADK(
 		if err != nil {
 			return nil, fmt.Errorf("create tool-call patch middleware: %w", err)
 		}
-		config.Handlers = []adk.ChatModelAgentMiddleware{patch}
+		// 拒绝表只属于本次 Run，避免同时聊天的会话共享范围。
+		batch := &toolBatchGuard{policy: policy}
+		config.Handlers = []adk.ChatModelAgentMiddleware{patch, batch}
 		config.ToolsConfig = adk.ToolsConfig{ToolsNodeConfig: compose.ToolsNodeConfig{
 			Tools: tools, ExecuteSequentially: true,
-			ToolCallMiddlewares: []compose.ToolMiddleware{toolEventMiddleware(sendToolEvent)},
+			ToolCallMiddlewares: []compose.ToolMiddleware{toolEventMiddleware(sendToolEvent, batch)},
 			UnknownToolsHandler: func(toolCtx context.Context, name, args string) (string, error) {
 				// 未知工具走 Eino 的回退路径，从上下文取原来的调用 ID。
 				callID := compose.GetToolCallID(toolCtx)
@@ -156,13 +158,17 @@ func runADK(
 				}); err != nil {
 					return "", err
 				}
-				// 用同一个 ID 标记失败，供实时界面和历史记录配对。
+				// 未知工具绕过执行中间件，但仍使用同一批的拒绝原因。
+				output := fmt.Sprintf("error: tool %q is not available", name)
+				messageText := "工具不在本轮可用列表中"
+				if reason := batch.denial(callID, name, args); reason != "" {
+					output, messageText = reason, reason
+				}
 				if err := sendToolEvent(EventToolResult, ToolResultEvent{
-					CallID: callID, Name: name, Status: "error", Error: "工具不在本轮可用列表中",
+					CallID: callID, Name: name, Status: "error", Error: messageText,
 				}); err != nil {
 					return "", err
 				}
-				output := fmt.Sprintf("error: tool %q is not available", name)
 				// 回退函数绕过 ADK 的工具事件包装，显式发送消息供既有入库逻辑收集。
 				message := schema.ToolMessage(output, callID, schema.WithToolName(name))
 				if err := adk.SendEvent(toolCtx, adk.EventFromMessage(message, nil, schema.Tool, name)); err != nil {

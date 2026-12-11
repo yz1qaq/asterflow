@@ -2,12 +2,50 @@ package engine
 
 import (
 	"context"
+	"sync"
 	"time"
 
+	"github.com/cloudwego/eino/adk"
 	"github.com/cloudwego/eino/compose"
+	"github.com/cloudwego/eino/schema"
 )
 
-func toolEventMiddleware(send func(EventType, any) error) compose.ToolMiddleware {
+type toolBatchGuard struct {
+	*adk.BaseChatModelAgentMiddleware
+	policy kbToolPolicy
+	mu     sync.RWMutex
+	denied map[string]string
+}
+
+// AfterModelRewriteState 在执行任何工具之前拿到完整的助手消息，包括流式拼接后的参数。
+func (g *toolBatchGuard) AfterModelRewriteState(ctx context.Context, state *adk.ChatModelAgentState, _ *adk.ModelContext) (context.Context, *adk.ChatModelAgentState, error) {
+	if len(state.Messages) > 0 {
+		last := state.Messages[len(state.Messages)-1]
+		if last != nil && last.Role == schema.Assistant {
+			denied := g.policy.deniedCalls(last.ToolCalls)
+			g.mu.Lock()
+			g.denied = denied
+			g.mu.Unlock()
+		}
+	}
+	return ctx, state, nil
+}
+
+func (g *toolBatchGuard) denial(id, name, arguments string) string {
+	g.mu.RLock()
+	reason := g.denied[id]
+	g.mu.RUnlock()
+	if reason != "" {
+		return reason
+	}
+	// 同时检查真正交给执行器的参数。
+	if err := g.policy.checkCall(name, arguments); err != nil {
+		return "error: " + err.Error()
+	}
+	return ""
+}
+
+func toolEventMiddleware(send func(EventType, any) error, batch *toolBatchGuard) compose.ToolMiddleware {
 	return compose.ToolMiddleware{
 		Invokable: func(next compose.InvokableToolEndpoint) compose.InvokableToolEndpoint {
 			return func(ctx context.Context, input *compose.ToolInput) (*compose.ToolOutput, error) {
@@ -16,6 +54,17 @@ func toolEventMiddleware(send func(EventType, any) error) compose.ToolMiddleware
 					CallID: input.CallID, Name: input.Name, Arguments: input.Arguments,
 				}); err != nil {
 					return nil, err
+				}
+
+				if reason := batch.denial(input.CallID, input.Name, input.Arguments); reason != "" {
+					// 返回正常的工具结果给模型；这一分支不调用 next。
+					err := send(EventToolResult, ToolResultEvent{
+						CallID: input.CallID, Name: input.Name, Status: "error", Error: reason,
+					})
+					if err != nil {
+						return nil, err
+					}
+					return &compose.ToolOutput{Result: reason}, nil
 				}
 
 				start := time.Now()
