@@ -49,20 +49,29 @@ func (f fakeRunner) Run(_ context.Context, _ engine.RunInput, emit engine.Emitte
 	return f.result, nil
 }
 
+type testKBOwners map[string]string
+
+func (owners testKBOwners) KBExists(_ context.Context, workspaceID, kbID string) (bool, error) {
+	return owners[kbID] == workspaceID, nil
+}
+
 func TestConversationRunTurn(t *testing.T) {
 	pool := newConversationTestPool(t)
 	ctx := context.Background()
 	agents := agent.NewPostgresStore(pool)
 	a := &domain.Agent{ID: uuid.NewString(), WorkspaceID: "space-a", Name: "Support"}
 	toolV1, toolV2 := uuid.NewString(), uuid.NewString()
+	kbV1, kbV2 := uuid.NewString(), uuid.NewString()
 	v1 := &domain.AgentVersion{
 		ID: uuid.NewString(), CreatedBy: "owner",
-		SnapshotJSON: `{"system_prompt":"hi","model_profile_version_id":"m1","tool_version_ids":["` + toolV1 + `"]}`,
+		SnapshotJSON: `{"system_prompt":"hi","model_profile_version_id":"m1","tool_version_ids":["` + toolV1 + `"],"kb_ids":["` + kbV1 + `"]}`,
 	}
 	if err := agents.CreateAgentWithInitialVersion(ctx, a, v1); err != nil {
 		t.Fatal(err)
 	}
 	agentSvc := agent.NewService(agents, nil, nil)
+	owners := testKBOwners{kbV1: a.WorkspaceID, kbV2: a.WorkspaceID}
+	agentSvc.ConfigureKBResolver(owners)
 	store := NewPostgresStore(pool)
 	conv := &domain.Conversation{ID: uuid.NewString(), WorkspaceID: "space-a", AgentID: a.ID, AgentVersionID: v1.ID, UserID: "user-1"}
 	if err := store.CreateConversation(ctx, conv); err != nil {
@@ -71,7 +80,7 @@ func TestConversationRunTurn(t *testing.T) {
 
 	v2 := &domain.AgentVersion{
 		ID: uuid.NewString(), AgentID: a.ID, CreatedBy: "owner",
-		SnapshotJSON: `{"tool_version_ids":["` + toolV2 + `"]}`,
+		SnapshotJSON: `{"tool_version_ids":["` + toolV2 + `"],"kb_ids":["` + kbV2 + `"]}`,
 	}
 	if err := agents.AppendAgentVersion(ctx, a.WorkspaceID, v2); err != nil {
 		t.Fatal(err)
@@ -81,7 +90,12 @@ func TestConversationRunTurn(t *testing.T) {
 	}
 
 	replyRunner := fakeRunner{result: &engine.RunResult{Content: "hello", Model: "m", Usage: llm.Usage{TotalTokens: 3}, NextSeq: 1}}
+	runCalls := 0
 	runner := chatRunnerFunc(func(ctx context.Context, in engine.RunInput, emit engine.Emitter) (*engine.RunResult, error) {
+		runCalls++
+		if !reflect.DeepEqual(in.KBIDs, []string{kbV1}) {
+			t.Fatalf("runner got KB IDs %v, want pinned version scope %s", in.KBIDs, kbV1)
+		}
 		if in.AgentVersionID != v1.ID || !reflect.DeepEqual(in.ToolVersionIDs, []string{toolV1}) {
 			t.Fatalf("runner got Agent version %s and tool versions %v", in.AgentVersionID, in.ToolVersionIDs)
 		}
@@ -103,9 +117,16 @@ func TestConversationRunTurn(t *testing.T) {
 	if got, err := store.GetConversation(ctx, "space-a", conv.ID); err != nil || got.Status != "active" {
 		t.Fatalf("conversation = %+v, %v", got, err)
 	}
+	// 旧版本仍存在，但当前空间已失去这个库；本轮必须在调用引擎前结束。
+	delete(owners, kbV1)
+	_, err = svc.RunTurn(ctx, ChatTurnRequest{WorkspaceID: a.WorkspaceID, UserID: conv.UserID, ConversationID: conv.ID, Input: "again"}, &captureEmitter{})
+	if !errors.Is(err, agent.ErrKBNotVisible) || runCalls != 1 {
+		t.Fatalf("inaccessible KB: error=%v, runner calls=%d", err, runCalls)
+	}
+	owners[kbV1] = a.WorkspaceID
 	probeToken, _, err := store.ClaimTurn(ctx, "space-a", conv.ID, 30)
 	if err != nil {
-		t.Fatalf("lease must be released after commit: %v", err)
+		t.Fatalf("lease must be released after scope check failure: %v", err)
 	}
 	if err := store.ReleaseTurn(ctx, "space-a", conv.ID, probeToken, "active"); err != nil {
 		t.Fatal(err)

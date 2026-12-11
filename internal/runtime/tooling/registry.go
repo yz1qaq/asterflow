@@ -24,6 +24,7 @@ func (f ExecutorFunc) Execute(ctx context.Context, args json.RawMessage) (string
 }
 
 type BuiltTool struct {
+	KBScoped    bool
 	ToolID      string
 	VersionID   string
 	Executor    Executor
@@ -133,6 +134,7 @@ func (r *Registry) Build(target *tool.ExecutionConfig) (*BuiltTool, error) {
 		VersionID:   target.VersionID,
 		Executor:    validated,
 		InputSchema: inputSchema,
+		KBScoped:    isKBScopedTool(cfg),
 	}, nil
 }
 

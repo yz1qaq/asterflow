@@ -12,6 +12,7 @@ import (
 	einotool "github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/compose"
 	"github.com/cloudwego/eino/schema"
+	"github.com/eino-contrib/jsonschema"
 	"github.com/yz1qaq/asterflow/internal/domain"
 	"github.com/yz1qaq/asterflow/internal/runtime/llm"
 )
@@ -268,7 +269,7 @@ func TestToolEventMiddlewareReportsRecoverableFailure(t *testing.T) {
 			reported = data.(ToolResultEvent)
 		}
 		return nil
-	})
+	}, &toolBatchGuard{})
 	result, err := middleware.Invokable(func(context.Context, *compose.ToolInput) (*compose.ToolOutput, error) {
 		if len(types) != 1 || types[0] != EventToolCall {
 			t.Fatalf("call event missing before execution: %v", types)
@@ -352,5 +353,173 @@ func TestADKReportsUnknownToolAndFeedsFailureBack(t *testing.T) {
 		tool.Content != `error: tool "get_order" is not available` ||
 		result.ToolMessages[1].ToolCallID != launched.CallID || result.ToolMessages[1].Content != tool.Content {
 		t.Fatalf("model and stored transcript must receive fallback result: %+v %+v", tool, result.ToolMessages)
+	}
+}
+
+func TestKBToolPolicy(t *testing.T) {
+	tools := map[string]domain.ToolIdentity{
+		"refund_lookup": {KBScoped: true},
+		"get_order":     {},
+	}
+	policy := newKBToolPolicy(tools, []string{"kb-refund"})
+	for _, args := range []string{`{}`, `{"kb_id":3}`, `{`} {
+		if err := policy.checkCall("refund_lookup", args); err == nil {
+			t.Errorf("accepted invalid kb_id in %q", args)
+		}
+	}
+	empty := newKBToolPolicy(tools, nil)
+	if err := empty.checkCall("refund_lookup", `{"kb_id":"kb-refund"}`); err == nil {
+		t.Error("accepted a KB call with empty scope")
+	}
+	if err := empty.checkCall("get_order", `{"order_id":"A100"}`); err != nil {
+		t.Fatalf("ordinary tool rejected by KB check: %v", err)
+	}
+
+	// 同名工具的两次调用通过各自的调用 ID 区分。
+	calls := []schema.ToolCall{
+		{ID: "first", Function: schema.FunctionCall{Name: "refund_lookup", Arguments: `{"kb_id":"kb-refund"}`}},
+		{ID: "second", Function: schema.FunctionCall{Name: "refund_lookup", Arguments: `{"kb_id":"kb-refund"}`}},
+		{ID: "order", Function: schema.FunctionCall{Name: "get_order", Arguments: `{"order_id":"A100"}`}},
+	}
+	if denied := policy.deniedCalls(calls); len(denied) != 0 {
+		t.Fatalf("allowed batch rejected: %v", denied)
+	}
+	calls[1].Function.Arguments = `{"kb_id":"kb-stock"}`
+	denied := policy.deniedCalls(calls)
+	const batchReason = "error: tool call batch rejected because another call violated policy"
+	if len(denied) != len(calls) || denied["first"] != batchReason || denied["order"] != batchReason ||
+		denied["second"] != `error: knowledge base "kb-stock" is not attached to the agent` {
+		t.Fatalf("unexpected denial reasons by call ID: %v", denied)
+	}
+}
+
+type batchTestGateway struct {
+	llm.Gateway
+	requests []llm.GenerateRequest
+}
+
+func (g *batchTestGateway) Stream(_ context.Context, _, _ string, req llm.GenerateRequest) (llm.Stream, error) {
+	g.requests = append(g.requests, req)
+	done := llm.StreamChunk{Done: true, Model: "fixture"}
+	first, second, third := 0, 1, 2
+	switch len(g.requests) {
+	case 1:
+		// 最后一个调用的参数分两段返回，在读完整条调用前不能执行第一个工具。
+		return &toolFixtureStream{chunks: []llm.StreamChunk{
+			{ToolCalls: []llm.ToolCall{
+				{Index: &first, ID: "call-order", Type: "function", Function: schema.FunctionCall{Name: "get_order", Arguments: "{}"}},
+				{Index: &second, ID: "call-unknown", Type: "function", Function: schema.FunctionCall{Name: "unavailable", Arguments: "{}"}},
+				{Index: &third, ID: "call-kb", Type: "function", Function: schema.FunctionCall{Name: "refund_lookup", Arguments: `{"kb_id":`}},
+			}},
+			{ToolCalls: []llm.ToolCall{{Index: &third, Function: schema.FunctionCall{Arguments: `"kb-stock"}`}}}},
+			done,
+		}}, nil
+	case 2:
+		return &toolFixtureStream{chunks: []llm.StreamChunk{
+			{ToolCalls: []llm.ToolCall{{Index: &first, ID: "call-retry", Type: "function", Function: schema.FunctionCall{Name: "refund_lookup", Arguments: `{"kb_id":"kb-refund"}`}}}},
+			done,
+		}}, nil
+	case 3:
+		return &toolFixtureStream{chunks: []llm.StreamChunk{{Content: "done"}, done}}, nil
+	default:
+		return nil, errors.New("unexpected model call")
+	}
+}
+
+type recordingBatchTool struct {
+	fixtureInvokable
+	executions *[]string
+}
+
+func (tool recordingBatchTool) InvokableRun(_ context.Context, args string, _ ...einotool.Option) (string, error) {
+	*tool.executions = append(*tool.executions, tool.name+" "+args)
+	return "passage", nil
+}
+
+func TestADKRejectsWholeKBBatchBeforeExecution(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	gateway := &batchTestGateway{}
+	executor := NewExecutor(nil, gateway)
+	var executions []string
+	executor.ConfigureTools(fixtureToolBuilder(func(_ context.Context, _, name string) (einotool.InvokableTool, domain.ToolIdentity, error) {
+		return recordingBatchTool{fixtureInvokable{name: name}, &executions}, domain.ToolIdentity{KBScoped: name == "refund_lookup"}, nil
+	}))
+	result, err := executor.Run(ctx, RunInput{
+		WorkspaceID: "space", RuntimeConfigJSON: "{}", UserInput: "refund",
+		KBIDs: []string{"kb-refund"}, ToolVersionIDs: []string{"get_order", "refund_lookup"},
+	}, captureEvent(func(context.Context, Event) error { return nil }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(executions) != 1 || executions[0] != `refund_lookup {"kb_id":"kb-refund"}` {
+		t.Fatalf("unexpected executions across denied and allowed batches: %v", executions)
+	}
+	const batchReason = "error: tool call batch rejected because another call violated policy"
+	expected := map[string]string{
+		"call-order": batchReason, "call-unknown": batchReason,
+		"call-kb": `error: knowledge base "kb-stock" is not attached to the agent`,
+	}
+	if len(gateway.requests) != 3 || len(result.ToolResults) != 4 {
+		t.Fatalf("model requests=%d tool outcomes=%v", len(gateway.requests), result.ToolResults)
+	}
+	for id, reason := range expected {
+		var model, stored, event int
+		for _, msg := range gateway.requests[1].Messages {
+			if msg.Role == "tool" && msg.ToolCallID == id && msg.Content == reason {
+				model++
+			}
+		}
+		for _, msg := range result.ToolMessages {
+			if msg.Role == schema.Tool && msg.ToolCallID == id && msg.Content == reason {
+				stored++
+			}
+		}
+		for _, outcome := range result.ToolResults {
+			if outcome.CallID == id && outcome.Status == "error" && outcome.Error == reason {
+				event++
+			}
+		}
+		if model != 1 || stored != 1 || event != 1 {
+			t.Errorf("%s rejection count: model=%d history=%d events=%d", id, model, stored, event)
+		}
+	}
+}
+
+func TestKnowledgeBaseToolInfoIsPerRun(t *testing.T) {
+	info := &schema.ToolInfo{Name: "refund_lookup", ParamsOneOf: schema.NewParamsOneOfByJSONSchema(&jsonschema.Schema{Extras: map[string]any{
+		"type": "object", "properties": map[string]any{"kb_id": map[string]any{"type": "string"}},
+		"x-limit": json.Number("9007199254740993"),
+	}})}
+	original := fixtureInvokable{name: "refund_lookup", value: "passage"}
+	for _, id := range []string{"refund", "shipping"} {
+		scoped, err := scopeKnowledgeBaseTool(original, info, []string{id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := scoped.Info(context.Background())
+		if err != nil || got == info {
+			t.Fatalf("shared ToolInfo: %v", err)
+		}
+		params, err := got.ParamsOneOf.ToJSONSchema()
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(params)
+		if err != nil || !strings.Contains(string(raw), `"enum":["`+id+`"]`) || !strings.Contains(string(raw), `"default":"`+id+`"`) || !strings.Contains(string(raw), `"x-limit":9007199254740993`) {
+			t.Fatalf("scoped schema: %s %v", raw, err)
+		}
+		out, err := scoped.InvokableRun(context.Background(), `{}`)
+		if err != nil || out != "passage" {
+			t.Fatalf("original executor: %s %v", out, err)
+		}
+	}
+	params, err := info.ParamsOneOf.ToJSONSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(params)
+	if err != nil || strings.Contains(string(raw), `"enum"`) {
+		t.Fatalf("changed original schema: %s %v", raw, err)
 	}
 }

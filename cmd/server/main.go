@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"os"
@@ -13,16 +14,20 @@ import (
 	"github.com/redis/go-redis/v9"
 	"github.com/yz1qaq/asterflow/internal/api"
 	"github.com/yz1qaq/asterflow/internal/config"
+	"github.com/yz1qaq/asterflow/internal/infrastructure/jobs"
 	"github.com/yz1qaq/asterflow/internal/infrastructure/postgres"
+	pgstore "github.com/yz1qaq/asterflow/internal/infrastructure/postgres/sqlc"
 	"github.com/yz1qaq/asterflow/internal/platform/agent"
 	"github.com/yz1qaq/asterflow/internal/platform/conversation"
 	"github.com/yz1qaq/asterflow/internal/platform/iam"
+	"github.com/yz1qaq/asterflow/internal/platform/kb"
 	"github.com/yz1qaq/asterflow/internal/platform/modelconfig"
 	"github.com/yz1qaq/asterflow/internal/platform/prompt"
 	"github.com/yz1qaq/asterflow/internal/platform/tool"
 	"github.com/yz1qaq/asterflow/internal/runtime/engine"
 	"github.com/yz1qaq/asterflow/internal/runtime/llm"
 	"github.com/yz1qaq/asterflow/internal/runtime/promptcache"
+	"github.com/yz1qaq/asterflow/internal/runtime/retriever"
 	"github.com/yz1qaq/asterflow/internal/runtime/sandbox"
 	"github.com/yz1qaq/asterflow/internal/runtime/tooling"
 )
@@ -135,11 +140,25 @@ func start() error {
 		runner.Check,
 	}
 
+	kbStore := kb.NewPostgresStore(pgstore.New(pool))
+	embedder, err := retriever.NewEmbedder(cfg.EmbedderKind, cfg.EmbedderDim, cfg.EmbedderBaseURL, cfg.EmbedderAPIKey, cfg.EmbedderModel)
+	if err != nil {
+		return fmt.Errorf("configure knowledge base embedder: %w", err)
+	}
+	kbIndex := retriever.NewPgvectorRetriever(pool, retriever.NewEmbeddingCache(embedder))
+	queueClient := jobs.NewClient(redisClient)
+	defer queueClient.Close()
+	kbService := kb.NewService(kbStore, kbIndex, queueClient)
+	kbService.ConfigureMarkdownAllowedRoots(cfg.KBMarkdownAllowedRoots)
+	agentService.ConfigureKBResolver(kbService)
+	toolRegistry.RegisterSDK(tooling.KBSearchSDKName, newKBSearchExecutor(kbService))
+
 	handler := api.NewRouter(checks, iamService, modelService, promptService, api.Services{
 		Agent:        agentService,
 		Conversation: conversationService,
 		Tool:         toolService,
 		ToolRegistry: toolRegistry,
+		KB:           kbService,
 	})
 
 	if cfg.AutoseedAdmin {
@@ -159,4 +178,31 @@ func start() error {
 	log.Printf("starting HTTP server on %s", cfg.HTTPAddr)
 
 	return run(ctx, handler, cfg.HTTPAddr)
+}
+
+// newKBSearchExecutor 把已有的混合检索包装成内置工具的执行函数。
+func newKBSearchExecutor(service *kb.Service) tooling.ExecutorFunc {
+	return func(ctx context.Context, args json.RawMessage) (string, error) {
+		var in struct {
+			KBID  string `json:"kb_id"`
+			Query string `json:"query"`
+			TopK  int    `json:"top_k"`
+		}
+		if err := json.Unmarshal(args, &in); err != nil {
+			return "", fmt.Errorf("decode KB search arguments: %w", err)
+		}
+
+		// SearchMode 统一处理 top_k 的默认值，Agent 工具固定使用混合检索。
+		passages, err := service.SearchMode(ctx, in.KBID, in.Query, in.TopK, retriever.ModeHybrid)
+		if err != nil {
+			return "", err
+		}
+
+		// Executor 返回字符串，把片段连同文档 ID、分块 ID 和得分交回调用方。
+		out, err := json.Marshal(passages)
+		if err != nil {
+			return "", err
+		}
+		return string(out), nil
+	}
 }

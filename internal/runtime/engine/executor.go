@@ -34,6 +34,7 @@ func NewExecutor(prompts PromptRenderer, models llm.Gateway) *Executor {
 type RunInput struct {
 	AgentVersionID      string            `json:"-"`
 	ToolVersionIDs      []string          `json:"-"`
+	KBIDs               []string          `json:"-"`
 	TurnRevision        int64             `json:"-"`
 	WorkspaceID         string            `json:"-"`
 	ConversationID      string            `json:"-"`
@@ -201,7 +202,8 @@ func (e *Executor) Run(ctx context.Context, in RunInput, emit Emitter) (*RunResu
 		}
 		return send(kind, data)
 	}
-	result, err := runADK(ctx, chatModel, system, messages, tools, sendToolEvent, func(text string) error {
+	policy := newKBToolPolicy(toolIdentities, in.KBIDs)
+	result, err := runADK(ctx, chatModel, system, messages, tools, policy, sendToolEvent, func(text string) error {
 		return send(EventModelDelta, ModelDelta{Content: text})
 	})
 	if err != nil {

@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/pgvector/pgvector-go"
 )
 
 type Agent struct {
@@ -49,6 +50,16 @@ type ApiKey struct {
 	CreatedAt  time.Time
 }
 
+type ConnectorInstance struct {
+	ID            uuid.UUID
+	KbID          uuid.UUID
+	ConnectorKind string
+	ConfigJson    string
+	Cursor        string
+	LastSyncAt    pgtype.Timestamptz
+	CreatedAt     time.Time
+}
+
 type Conversation struct {
 	ID                uuid.UUID
 	WorkspaceID       string
@@ -63,6 +74,54 @@ type Conversation struct {
 	TurnToken         pgtype.UUID
 	TurnLeaseUntil    pgtype.Timestamptz
 	TurnRevision      int64
+}
+
+type Kb struct {
+	ID             uuid.UUID
+	WorkspaceID    string
+	Name           string
+	ChunkingConfig string
+	EmbeddingModel string
+	Status         string
+	CreatedBy      string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+}
+
+type KbChunk struct {
+	ID             uuid.UUID
+	KbID           uuid.UUID
+	DocID          uuid.UUID
+	Ordinal        int32
+	Content        string
+	Embedding      pgvector.Vector
+	Tsv            interface{}
+	Classification string
+	Metadata       []byte
+	CreatedAt      time.Time
+}
+
+type KbDocument struct {
+	ID             uuid.UUID
+	KbID           uuid.UUID
+	SourceType     string
+	SourceUri      string
+	Hash           string
+	Classification string
+	Status         string
+	IngestedAt     pgtype.Timestamptz
+	CreatedAt      time.Time
+}
+
+type KbIngestJob struct {
+	ID         uuid.UUID
+	KbID       uuid.UUID
+	DocID      uuid.UUID
+	Stage      string
+	Retries    int32
+	Error      pgtype.Text
+	StartedAt  time.Time
+	FinishedAt pgtype.Timestamptz
 }
 
 type Message struct {

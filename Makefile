@@ -109,3 +109,10 @@ web-build:
 	npm --prefix web/admin run build
 
 web-check: web-test web-build
+
+
+.PHONY: worker
+worker: require-env
+	mkdir -p bin
+	$(ASTERFLOW_GO) build -mod=readonly -o bin/asterflow-worker ./cmd/worker
+	@$(ENV_SOURCE); exec ./bin/asterflow-worker

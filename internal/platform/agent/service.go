@@ -12,6 +12,7 @@ import (
 )
 
 var ErrInvalidArgument = errors.New("invalid agent argument")
+var ErrKBNotVisible = errors.New("knowledge base not visible in workspace")
 
 // PromptVersionChecker verifies a pinned prompt version is visible in the workspace.
 type PromptVersionChecker interface {
@@ -26,6 +27,10 @@ type ModelProfileVersionChecker interface {
 
 type ToolVersionResolver interface {
 	ResolvePublishedToolVersionID(ctx context.Context, workspaceID, toolID string) (string, error)
+}
+
+type KBResolver interface {
+	KBExists(ctx context.Context, workspaceID, kbID string) (bool, error)
 }
 
 type Store interface {
@@ -46,6 +51,7 @@ type Service struct {
 	prompts PromptVersionChecker
 	models  ModelProfileVersionChecker
 	tools   ToolVersionResolver
+	kbs     KBResolver
 }
 
 func NewService(store Store, prompts PromptVersionChecker, models ModelProfileVersionChecker) *Service {
@@ -62,6 +68,7 @@ type VersionInput struct {
 	ModelProfileVersionID string                  `json:"model_profile_version_id"`
 	GenerationConfig      domain.GenerationConfig `json:"generation_config"`
 	ToolIDs               []string                `json:"tool_ids"`
+	KBIDs                 []string                `json:"kb_ids"`
 }
 
 type CreateAgentRequest struct {
@@ -133,6 +140,11 @@ func (s *Service) buildSnapshot(ctx context.Context, workspaceID, agentID string
 		return "", err
 	}
 
+	kbIDs, err := s.resolveSnapshotKBs(ctx, workspaceID, in.KBIDs)
+	if err != nil {
+		return "", err
+	}
+
 	encoded, err := json.Marshal(domain.AgentSnapshot{
 		ID:                    agentID,
 		SystemPrompt:          system,
@@ -145,6 +157,7 @@ func (s *Service) buildSnapshot(ctx context.Context, workspaceID, agentID string
 		GenerationConfig:      in.GenerationConfig,
 		ToolIDs:               toolIDs,
 		ToolVersionIDs:        toolVersionIDs,
+		KBIDs:                 kbIDs,
 	})
 	if err != nil {
 		return "", fmt.Errorf("marshal agent snapshot: %w", err)
@@ -312,8 +325,32 @@ func (s *Service) GetOwnedVersion(ctx context.Context, workspaceID, agentID, ver
 	return version, nil
 }
 
+// GetRuntimeSnapshot 加载会话指定的 Agent 版本，在使用前复核知识库归属。
+func (s *Service) GetRuntimeSnapshot(ctx context.Context, workspaceID, agentID, versionID string) (domain.AgentSnapshot, error) {
+	var snapshot domain.AgentSnapshot
+	version, err := s.GetOwnedVersion(ctx, workspaceID, agentID, versionID)
+	if err != nil {
+		return domain.AgentSnapshot{}, err
+	}
+	if err := json.Unmarshal([]byte(version.SnapshotJSON), &snapshot); err != nil {
+		return domain.AgentSnapshot{}, fmt.Errorf("decode agent snapshot: %w", err)
+	}
+
+	// 复用创建版本时的检查，只向引擎传递当前仍可访问的完整范围。
+	ids, err := s.resolveSnapshotKBs(ctx, workspaceID, snapshot.KBIDs)
+	if err != nil {
+		return domain.AgentSnapshot{}, err
+	}
+	snapshot.KBIDs = ids
+	return snapshot, nil
+}
+
 func (s *Service) ConfigureToolResolver(tools ToolVersionResolver) {
 	s.tools = tools
+}
+
+func (s *Service) ConfigureKBResolver(kbs KBResolver) {
+	s.kbs = kbs
 }
 
 func (s *Service) resolveSnapshotTools(
@@ -349,4 +386,43 @@ func (s *Service) resolveSnapshotTools(
 		versionIDs = append(versionIDs, versionID)
 	}
 	return toolIDs, versionIDs, nil
+}
+
+// resolveSnapshotKBs 返回本版本可绑定的知识库 ID，保留首次出现的顺序。
+func (s *Service) resolveSnapshotKBs(ctx context.Context, workspaceID string, requested []string) ([]string, error) {
+	var ids []string
+	seen := make(map[string]bool, len(requested))
+
+	for _, raw := range requested {
+		value := strings.TrimSpace(raw)
+		if value == "" {
+			continue
+		}
+
+		id, err := uuid.Parse(value)
+		if err != nil {
+			return nil, fmt.Errorf("%w: kb_ids must contain valid UUIDs", ErrInvalidArgument)
+		}
+
+		// 用规范化后的 UUID 去重，同一个知识库只查一次。
+		kbID := id.String()
+		if seen[kbID] {
+			continue
+		}
+
+		if s.kbs == nil {
+			return nil, errors.New("knowledge base resolver is not configured")
+		}
+		ok, err := s.kbs.KBExists(ctx, workspaceID, kbID)
+		if err != nil {
+			return nil, fmt.Errorf("check knowledge base %s: %w", kbID, err)
+		}
+		if !ok {
+			return nil, ErrKBNotVisible
+		}
+
+		seen[kbID] = true
+		ids = append(ids, kbID)
+	}
+	return ids, nil
 }
