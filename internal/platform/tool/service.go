@@ -202,18 +202,25 @@ func (s *Service) CreateToolVersion(
 	if err := s.policy.validateConfig(ctx, cfg.SourceType, cfg.EndpointConfig); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidArgument, err)
 	}
-	// 沿用旧凭据时，REST 目标必须保持同源；换目标时需显式配置。
-	if inheritAuth && item.SourceType == "rest_api" && len(cfg.AuthConfig) > 0 {
+
+	// 网络工具继承旧凭据时，都要求新旧端点保持同源。
+	if inheritAuth &&
+		(item.SourceType == "rest_api" || item.SourceType == "mcp_server" || item.SourceType == "a2a") &&
+		len(cfg.AuthConfig) > 0 {
 		oldEndpoint, err := parseJSONObject("endpoint_config", current.EndpointConfig)
 		if err != nil {
 			return nil, fmt.Errorf("read previous tool endpoint: %w", err)
 		}
-		oldURL, oldErr := url.Parse(stringValue(oldEndpoint["url"]))
-		newURL, newErr := url.Parse(stringValue(cfg.EndpointConfig["url"]))
+		oldURL, oldErr := url.Parse(NetworkEndpointURL(item.SourceType, oldEndpoint))
+		newURL, newErr := url.Parse(NetworkEndpointURL(item.SourceType, cfg.EndpointConfig))
 		if oldErr != nil || newErr != nil || !sameOrigin(oldURL, newURL) {
-			return nil, fmt.Errorf("%w: endpoint origin changed; provide auth_config or clear it with {}", ErrInvalidArgument)
+			return nil, fmt.Errorf(
+				"%w: endpoint origin changed; provide auth_config or clear it with {}",
+				ErrInvalidArgument,
+			)
 		}
 	}
+	// 合并后的配置确实没有凭据时，才将空对象写入新版本。
 	if len(cfg.AuthConfig) == 0 {
 		req.AuthConfig = "{}"
 	}

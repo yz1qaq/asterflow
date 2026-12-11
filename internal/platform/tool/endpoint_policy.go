@@ -128,13 +128,8 @@ func (p *EndpointPolicy) validateToolEndpoints(
 	case "rest_api":
 		fields = []string{"url"}
 	case "mcp_server":
-		transport, _ := endpoint["transport"].(string)
-		// 未指定传输方式和 URL 时，按 MCP 默认的 stdio 处理。
-		if transport == "" && strings.TrimSpace(stringValue(endpoint["url"])) == "" {
-			transport = "stdio"
-		}
-		if transport == "stdio" {
-			return fmt.Errorf("MCP stdio is disabled in app/worker; deploy an isolated connector runner and use streamable_http")
+		if _, err := ParseMCPConfig(endpoint); err != nil {
+			return err
 		}
 		fields = []string{"url"}
 	case "a2a":
@@ -167,4 +162,30 @@ func (p *EndpointPolicy) validateToolEndpoints(
 func stringValue(value any) string {
 	result, _ := value.(string)
 	return result
+}
+
+// NetworkEndpointURL 返回实际接收版本凭据的初始地址。A2A 优先使用 card_url，兼容旧的 url 字段。
+func NetworkEndpointURL(source string, endpoint map[string]any) string {
+	if source == "a2a" {
+		if card := stringValue(endpoint["card_url"]); card != "" {
+			return card
+		}
+	}
+	return stringValue(endpoint["url"])
+}
+
+// ValidateA2AInterfaceURL 在向卡片公布的接口发送认证头前校验目标。
+func ValidateA2AInterfaceURL(cardURL, interfaceURL string) error {
+	card, err := parseToolEndpointURL(cardURL)
+	if err != nil {
+		return err
+	}
+	endpoint, err := parseToolEndpointURL(interfaceURL)
+	if err != nil {
+		return err
+	}
+	if !sameOrigin(card, endpoint) {
+		return fmt.Errorf("A2A interface must use the same origin as its AgentCard")
+	}
+	return nil
 }

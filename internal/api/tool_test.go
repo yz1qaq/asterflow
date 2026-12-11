@@ -439,28 +439,70 @@ func TestToolRegistryHTTP(t *testing.T) {
 	})
 
 	t.Run("credential inheritance stays at the same origin", func(t *testing.T) {
-		item, err := toolsService.CreateTool(ctx, tool.CreateToolRequest{
-			WorkspaceID: a, CreatedBy: owner.ID, Name: "credential_fixture", SourceType: "rest_api",
-			EndpointConfig: `{"url":"http://127.0.0.1:8123/orders"}`,
-			AuthConfig:     `{"header":"X-Fixture","value":"dummy-credential"}`,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		path := toolsPath + "/" + item.ID + "/versions"
-		const newOrigin = `{"endpoint_config":"{\"url\":\"http://127.0.0.1:8124/orders\"}"}`
-		request(http.MethodPost, path, newOrigin, ownerToken, a, http.StatusBadRequest)
-		sameOrigin := `{"endpoint_config":"{\"url\":\"http://127.0.0.1:8123/another\"}"}`
-		var kept domain.ToolVersion
-		if err := json.Unmarshal(request(http.MethodPost, path, sameOrigin, ownerToken, a, http.StatusCreated), &kept); err != nil ||
-			kept.Version != 2 || !kept.HasAuth {
-			t.Fatalf("same-origin draft keeps stored authorization: %+v (%v)", kept, err)
-		}
-		const cleared = `{"endpoint_config":"{\"url\":\"http://127.0.0.1:8124/orders\"}","auth_config":"{}"}`
-		var redirected domain.ToolVersion
-		if err := json.Unmarshal(request(http.MethodPost, path, cleared, ownerToken, a, http.StatusCreated), &redirected); err != nil ||
-			redirected.Version != 3 || redirected.HasAuth {
-			t.Fatalf("new origin can explicitly clear auth: %+v (%v)", redirected, err)
+		for _, source := range []string{"rest_api", "mcp_server", "a2a"} {
+			t.Run(source, func(t *testing.T) {
+				endpoint := func(url string) string {
+					config := map[string]string{"url": url}
+					if source == "a2a" {
+						config = map[string]string{"card_url": url}
+					}
+					if source == "mcp_server" {
+						config["tool_name"] = "get_order"
+					}
+					raw, err := json.Marshal(config)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return string(raw)
+				}
+				item, err := toolsService.CreateTool(ctx, tool.CreateToolRequest{
+					WorkspaceID: a, CreatedBy: owner.ID, Name: "credential_fixture_" + source, SourceType: source,
+					EndpointConfig: endpoint("http://127.0.0.1:8123/orders"),
+					AuthConfig:     `{"header":"X-Fixture","value":"dummy-credential"}`,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				path := toolsPath + "/" + item.ID + "/versions"
+				appendVersion := func(url, auth string, wantStatus int) []byte {
+					t.Helper()
+					raw, err := json.Marshal(tool.CreateToolVersionRequest{EndpointConfig: endpoint(url), AuthConfig: auth})
+					if err != nil {
+						t.Fatal(err)
+					}
+					return requestFor(t, http.MethodPost, path, string(raw), ownerToken, a, wantStatus)
+				}
+
+				const otherOrigin = "http://127.0.0.1:8124/orders"
+				rejected := appendVersion(otherOrigin, "", http.StatusBadRequest)
+				if !strings.Contains(string(rejected), "endpoint origin changed") {
+					t.Fatalf("unexpected error: %s", rejected)
+				}
+				var kept domain.ToolVersion
+				if err := json.Unmarshal(appendVersion("http://127.0.0.1:8123/another", "", http.StatusCreated), &kept); err != nil ||
+					kept.Version != 2 || !kept.HasAuth {
+					t.Fatalf("same-origin draft keeps stored authorization: %+v (%v)", kept, err)
+				}
+				target, err := toolsService.GetToolConfigByVersion(ctx, a, kept.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if target.Config.AuthConfig["value"] != "dummy-credential" {
+					t.Fatal("same-origin draft lost stored credential")
+				}
+				var cleared domain.ToolVersion
+				if err := json.Unmarshal(appendVersion(otherOrigin, "{}", http.StatusCreated), &cleared); err != nil ||
+					cleared.Version != 3 || cleared.HasAuth {
+					t.Fatalf("new origin can explicitly clear auth: %+v (%v)", cleared, err)
+				}
+				target, err = toolsService.GetToolConfigByVersion(ctx, a, cleared.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(target.Config.AuthConfig) != 0 {
+					t.Fatal("cleared authentication still resolves to stored credentials")
+				}
+			})
 		}
 	})
 
