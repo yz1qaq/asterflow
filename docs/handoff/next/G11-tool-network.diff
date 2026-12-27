@@ -1,0 +1,95 @@
+--- a/internal/domain/tool.go
++++ b/internal/domain/tool.go
+@@ -16,9 +16,10 @@
+
+ // ToolIdentity 是本轮实际加载的工具主记录和版本标识。
+ type ToolIdentity struct {
+-	ToolID    string
+-	VersionID string
+-	KBScoped  bool `json:"-"` // 执行时需要校验本次会话可访问的知识库。
++	ToolID          string
++	VersionID       string
++	KBScoped        bool `json:"-"` // 执行时需要校验本次会话可访问的知识库。
++	RequiresNetwork bool `json:"-"` // 是否受 Agent 联网策略限制。
+ }
+
+ type ToolVersion struct {
+--- a/internal/runtime/tooling/eino.go
++++ b/internal/runtime/tooling/eino.go
+@@ -51,6 +51,16 @@
+
+ const KBSearchSDKName = "search_knowledge_base"
+
++// sourceRequiresNetwork 按工具来源判断是否需要 Agent 授权联网。
++func sourceRequiresNetwork(sourceType string) bool {
++	switch sourceType {
++	case "rest_api", "mcp_server", "a2a":
++		return true
++	default:
++		return false
++	}
++}
++
+ func isKBScopedTool(cfg *tool.ToolConfig) bool {
+ 	// 用版本配置里的 SDK 注册名识别工具，工作空间可以自定义展示名。
+ 	if cfg == nil || cfg.SourceType != "internal_sdk" {
+@@ -81,8 +91,9 @@
+
+ 	// 两个 ID 与执行器来自同一次版本配置读取。
+ 	return built, domain.ToolIdentity{
+-		ToolID:    target.Tool.ID,
+-		VersionID: target.VersionID,
+-		KBScoped:  isKBScopedTool(target.Config),
++		ToolID:          target.Tool.ID,
++		VersionID:       target.VersionID,
++		KBScoped:        isKBScopedTool(target.Config),
++		RequiresNetwork: sourceRequiresNetwork(target.Config.SourceType),
+ 	}, nil
+ }
+--- a/internal/runtime/engine/tools.go
++++ b/internal/runtime/engine/tools.go
+@@ -63,11 +63,12 @@
+ 	return tools, identities, nil
+ }
+
+-// kbToolPolicy 只保存本轮已经加载的工具和固定版本允许的知识库。
++// kbToolPolicy 汇总当前 Agent 版本和已激活技能的执行限制。
+ type kbToolPolicy struct {
+-	tools    map[string]domain.ToolIdentity
+-	agentKBs map[string]bool
+-	active   *skillrunner.Spec
++	tools        map[string]domain.ToolIdentity
++	agentKBs     map[string]bool
++	active       *skillrunner.Spec
++	allowNetwork bool
+ }
+
+ func newKBToolPolicy(tools map[string]domain.ToolIdentity, kbIDs []string) kbToolPolicy {
+@@ -85,8 +86,14 @@
+ 		return fmt.Errorf("tool %q not allowed by active skill %q", name, active.Name)
+ 	}
+
+-	//普通工具不需要检查知识库权限
+-	if !p.tools[name].KBScoped {
++	// 未激活技能时也要遵守 Agent 版本的联网设置。
++	identity := p.tools[name]
++	if identity.RequiresNetwork && !p.allowNetwork {
++		return fmt.Errorf("tool %q requires network access, but the agent version does not allow it", name)
++	}
++
++	// 普通工具无需继续检查知识库权限。
++	if !identity.KBScoped {
+ 		return nil
+ 	}
+ 	//从模型生成参数重提取知识库ID
+--- a/internal/runtime/engine/executor.go
++++ b/internal/runtime/engine/executor.go
+@@ -211,6 +211,8 @@
+ 		return send(kind, data)
+ 	}
+ 	policy := newKBToolPolicy(toolIdentities, in.KBIDs)
++	// 沿用本次会话固定的 Agent 版本的联网设置。
++	policy.allowNetwork = in.AllowNetwork
+ 	result, err := runADK(ctx, chatModel, system, messages, in, tools, policy, sendToolEvent, func(text string) error {
+ 		return send(EventModelDelta, ModelDelta{Content: text})
+ 	})

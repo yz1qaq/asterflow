@@ -188,3 +188,13 @@ func TestRegistryEinoToolNode(t *testing.T) {
 		t.Fatalf("sensitive tool was exposed to Eino: %v", err)
 	}
 }
+
+func TestSourceRequiresNetwork(t *testing.T) {
+	for name, want := range map[string]bool{
+		"rest_api": true, "mcp_server": true, "a2a": true, "internal_sdk": false, "code_execution": false,
+	} {
+		if got := sourceRequireNetwork(name); got != want {
+			t.Errorf("sourceRequireNetwork(%q)=%t, want %t", name, got, want)
+		}
+	}
+}

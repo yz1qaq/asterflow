@@ -1,0 +1,114 @@
+--- a/internal/platform/agent/service.go
++++ b/internal/platform/agent/service.go
+@@ -263,8 +263,73 @@
+ 	}
+ 	return version, nil
+ }
+
++// AttachSkillVersion 基于 dev 当前配置追加一个技能版本。
++func (s *Service) AttachSkillVersion(
++	ctx context.Context, workspaceID, agentID, skillVersionID, actor string,
++) (*domain.AgentVersion, error) {
++	workspaceID = strings.TrimSpace(workspaceID)
++	id, err := uuid.Parse(strings.TrimSpace(skillVersionID))
++	if err != nil {
++		return nil, fmt.Errorf("%w: skill_version_id must be a UUID", ErrInvalidArgument)
++	}
++
++	// 先找到 dev 指向的版本，再确认它属于当前空间的这个 Agent。
++	dev, err := s.GetEnvBinding(ctx, workspaceID, agentID, "dev")
++	if err != nil {
++		return nil, err
++	}
++	base, err := s.GetOwnedVersion(ctx, workspaceID, agentID, dev.VersionID)
++	if err != nil {
++		return nil, err
++	}
++
++	// 解码到独立对象，保留原快照固定的工具版本。
++	var snap domain.AgentSnapshot
++	if err := json.Unmarshal([]byte(base.SnapshotJSON), &snap); err != nil {
++		return nil, fmt.Errorf("decode agent snapshot: %w", err)
++	}
++	vid := id.String()
++	for _, existing := range snap.SkillVersionIDs {
++		if existing == vid {
++			// 当前版本已绑定该技能版本，重试无需再创建 Agent 版本。
++			return base, nil
++		}
++	}
++
++	// 复核知识库归属和技能所需权限，沿用旧快照的联网默认值。
++	snap.KBIDs, err = s.resolveSnapshotKBs(ctx, workspaceID, snap.KBIDs)
++	if err != nil {
++		return nil, err
++	}
++	allowNetwork := !snap.NetworkPolicySet || snap.AllowNetwork
++	requested := append(snap.SkillVersionIDs, vid)
++	snap.SkillVersionIDs, err = s.resolveSnapshotSkills(
++		ctx, workspaceID, requested, snap.ToolIDs, snap.KBIDs, allowNetwork,
++	)
++	if err != nil {
++		return nil, err
++	}
++
++	raw, err := json.Marshal(snap)
++	if err != nil {
++		return nil, fmt.Errorf("marshal agent snapshot: %w", err)
++	}
++	next := &domain.AgentVersion{
++		ID:           uuid.NewString(),
++		AgentID:      base.AgentID,
++		SnapshotJSON: string(raw),
++		CreatedBy:    actor,
++	}
++
++	// base.ID 是读取时的 dev 版本，Store 会在锁内再次核对。
++	if err := s.store.AppendAgentVersionAndBindDev(ctx, workspaceID, base.ID, next); err != nil {
++		return nil, err
++	}
++	return next, nil
++}
++
+ func (s *Service) Delete(ctx context.Context, workspaceID, agentID string) error {
+ 	workspaceID = strings.TrimSpace(workspaceID)
+ 	if workspaceID == "" {
+ 		return fmt.Errorf("%w: workspace_id is required", ErrInvalidArgument)
+@@ -511,8 +576,12 @@
+ 	}
+ 	if s.skills == nil {
+ 		return nil, errors.New("skill resolver is not configured")
+ 	}
++	// 从旧快照追加技能时，工具 ID 已经存在，仍需要解析器读取工具名。
++	if len(toolIDs) > 0 && s.tools == nil {
++		return nil, errors.New("tool version resolver is not configured")
++	}
+ 	//技能按名称声明工具,只收集当前agent,已绑定的工具名
+ 	toolNames := make(map[string]bool, len(toolIDs))
+ 	for _, id := range toolIDs {
+ 		meta, err := s.tools.GetToolMeta(ctx, id)
+@@ -532,8 +601,9 @@
+ 	}
+
+ 	var ids []string
+ 	seen := make(map[string]bool, len(requestedSkill))
++	names := make(map[string]bool, len(requestedSkill))
+ 	for _, raw := range requestedSkill {
+ 		raw = strings.TrimSpace(raw)
+ 		if raw == "" {
+ 			continue
+@@ -560,8 +630,14 @@
+
+ 		if sp.WorkspaceID != workspaceID || sp.Status != "published" {
+ 			return nil, fmt.Errorf("%w: skill version not available", ErrInvalidArgument)
+ 		}
++		// 同一版本已在上面去重。Eino 按名称加载，不能让两个版本共用一个名字。
++		if names[sp.Name] {
++			return nil, fmt.Errorf("%w: duplicate skill name %q", ErrInvalidArgument, sp.Name)
++		}
++		names[sp.Name] = true
++
+ 		//技能需要联网,但是agent禁止联网
+ 		if sp.RequiresNetwork && !AllowNetwork {
+ 			return nil, fmt.Errorf("%w: skill %s requires network", ErrInvalidArgument, sp.Name)
+ 		}

@@ -1,6 +1,6 @@
 import axios from 'axios'
 import { useEffect, useRef, useState } from 'react'
-import { Alert, App, Button, Empty, Form, Input, Modal, Select, Skeleton, Space, Table, Badge, Typography } from 'antd'
+import { Alert, App, Badge, Button, Empty, Form, Input, InputNumber, Modal, Select, Skeleton, Space, Switch, Table, Typography } from 'antd'
 import { PlusOutlined, ReloadOutlined } from '@ant-design/icons'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { readStringField } from '@/components/ChatComposer'
@@ -10,13 +10,14 @@ import { Link, Redirect, useLocation } from 'wouter'
 import { getWorkspaceContext, getWorkspaceSelectionError, isWorkspaceUnavailable } from '@/api/iam'
 import {
   canDeleteAgents, canWriteAgents, createAgent, createAgentVersion, deleteAgent, listAgentEnvs, listAgentVersions, listAgents,
-  promoteAgentVersion, type Agent, type AgentVersion,
+  newAgentDefaults, promoteAgentVersion, readAgentConfig, type Agent, type AgentVersion, type AgentVersionInput,
 } from '@/api/agents'
 import { canWriteConversations } from '@/api/conversations'
 import { listWorkspaceProfileVersions } from '@/api/modelBindings'
 import { listModelProfiles } from '@/api/modelProfiles'
 import { listPrompts } from '@/api/prompts'
 import { listKBs } from '@/api/kb'
+import { listPublishedSkillOptions } from '@/api/skills'
 import { listTools, listToolVersions } from '@/api/tools'
 import { isSessionValid, useAuthStore } from '@/store/authStore'
 
@@ -38,15 +39,13 @@ function readableSnapshot(raw: string) {
   }
 }
 
-function snapshotIDs(snapshotJSON: string | undefined, key: 'tool_ids' | 'kb_ids'): string[] {
-  if (!snapshotJSON) return []
-  try {
-    const ids: unknown = JSON.parse(snapshotJSON)?.[key]
-    if (Array.isArray(ids)) return ids.filter((id): id is string => typeof id === 'string')
-  } catch {
-    // 旧快照缺少可用的工具字段时，表单从空选择开始。
-  }
-  return []
+function VersionPolicy({ version }: { version: AgentVersion }) {
+  const config = readAgentConfig(version.snapshot_json)
+  if (!config) return <Typography.Text type="secondary">快照异常</Typography.Text>
+  const count = config.skill_version_ids?.length ?? 0
+  return <span className="agent-policy">
+    {config.allow_network ? '允许联网' : '禁止联网'} · {config.max_steps} 步{count > 0 && ` · ${count} 个技能`}
+  </span>
 }
 
 function useFormRequest({ userID, token, workspaceID }: Scope) {
@@ -83,6 +82,7 @@ function getAgentError(error: unknown) {
       case 400: {
         const detail = error.response.data?.error
         if (typeof detail === 'string' && detail.includes('tool has no published version')) return '所选工具需要先发布版本'
+        if (typeof detail === 'string' && detail.includes('requires network')) return '所选技能需要联网，请开启联网或移除该技能'
         return typeof detail === 'string' ? detail.slice(0, 300) : '请检查名称、系统提示词或引用版本'
       }
     }
@@ -167,7 +167,7 @@ function AgentPanel({ scope, writable, deletable, chatAllowed, request }: {
   const { workspaceID } = scope
   const [selected, setSelected] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
-  const [appending, setAppending] = useState<Agent | null>(null)
+  const [appending, setAppending] = useState<{ agent: Agent; config: AgentVersionInput } | null>(null)
   const [publishing, setPublishing] = useState<AgentVersion | null>(null)
   const [toDelete, setToDelete] = useState<Agent | null>(null)
   const [error, setError] = useState('')
@@ -183,6 +183,17 @@ function AgentPanel({ scope, writable, deletable, chatAllowed, request }: {
     queryFn: ({ signal }) => request(signal, () => listPrompts(workspaceID, signal)),
   })
   const editingVersion = creating || Boolean(appending)
+  const skills = useQuery({
+    queryKey: ['agent-skill-options', scope.userID, workspaceID],
+    enabled: writable && editingVersion, retry: false,
+    queryFn: ({ signal }) => request(signal, () => listPublishedSkillOptions(workspaceID, signal)),
+  })
+  const selectedSkillIDs = Form.useWatch<string[]>('skill_version_ids', form) ?? []
+  const allowNetwork = Form.useWatch<boolean>('allow_network', form)
+  const selectedSkills = (skills.data ?? []).filter(option => selectedSkillIDs.includes(option.value))
+  const skillTools = [...new Set(selectedSkills.flatMap(skill => skill.tools))]
+  const skillKBs = [...new Set(selectedSkills.flatMap(skill => skill.kbs))]
+  const needsNetwork = selectedSkills.some(skill => skill.requiresNetwork)
   const knowledgeBases = useQuery({
     queryKey: ['agent-kb-options', scope.userID, workspaceID],
     enabled: writable && editingVersion, retry: false,
@@ -222,18 +233,25 @@ function AgentPanel({ scope, writable, deletable, chatAllowed, request }: {
   const envs = useQuery({ queryKey: envsKey(scope, current?.id ?? ''), enabled: Boolean(current),
     retry: false, refetchOnMount: 'always', queryFn: ({ signal }) => request(signal, () => listAgentEnvs(workspaceID, current!.id, signal)) })
 
-  function openCreate() { form.resetFields(); setError(''); setCreating(true) }
-  function openAppend(agent: Agent) {
-    form.resetFields()
-    const snapshot = versions.data?.[0]?.snapshot_json
-    form.setFieldsValue({ tool_ids: snapshotIDs(snapshot, 'tool_ids'), kb_ids: snapshotIDs(snapshot, 'kb_ids') })
+  function openCreate() {
     setError('')
-    setAppending(agent)
+    setCreating(true)
   }
-  function openPublish(version: AgentVersion) { form.resetFields(); setError(''); setPublishing(version) }
+  function openAppend(agent: Agent) {
+    // 接口按版本号倒序返回，追加从最新版本开始，和当前 dev/prod 指向无关。
+    const latest = versions.data?.[0]
+    const config = latest && readAgentConfig(latest.snapshot_json)
+    if (!config) {
+      void message.error('无法读取最新版本的快照，请刷新后重试')
+      return
+    }
+    setError('')
+    setAppending({ agent, config })
+  }
+  function openPublish(version: AgentVersion) { setError(''); setPublishing(version) }
   function closeModal() {
     if (busyRef.current) return
-    form.resetFields(); setError(''); setCreating(false); setAppending(null); setPublishing(null)
+    setError(''); setCreating(false); setAppending(null); setPublishing(null)
   }
   async function run(action: (signal: AbortSignal) => Promise<unknown>) {
     if (busyRef.current) return null
@@ -250,17 +268,26 @@ function AgentPanel({ scope, writable, deletable, chatAllowed, request }: {
       if (!signal.aborted) setBusy(false)
     }
   }
-  async function save(values: {
-    name?: string; description?: string; template?: string; system_prompt?: string
-    user_prompt_id?: string; model_profile_version_id?: string; tool_ids?: string[]; kb_ids?: string[]; env?: string
+  async function save(values: AgentVersionInput & {
+    name?: string; description?: string; template?: string; env?: string
   }) {
     if (!writable) return
+    const previous = appending?.config
     const body = {
+      // 只调执行策略时保留原有引用。用户改填字面量或模板时，清掉互斥的旧引用。
       system_prompt: values.system_prompt ?? '',
+      system_prompt_id: values.system_prompt ? undefined : previous?.system_prompt_id,
+      system_prompt_version_id: values.system_prompt ? undefined : previous?.system_prompt_version_id,
       user_prompt_id: values.user_prompt_id,
+      user_prompt_version_id: values.user_prompt_id ? undefined : previous?.user_prompt_version_id,
+      prompt_env: previous?.prompt_env,
+      generation_config: previous?.generation_config,
       model_profile_version_id: values.model_profile_version_id,
       tool_ids: values.tool_ids,
       kb_ids: values.kb_ids,
+      skill_version_ids: values.skill_version_ids,
+      allow_network: values.allow_network,
+      max_steps: values.max_steps,
     }
     if (creating) {
       const created = await run(signal => createAgent(workspaceID, { name: values.name ?? '', description: values.description, template: values.template, ...body }, signal))
@@ -274,11 +301,11 @@ function AgentPanel({ scope, writable, deletable, chatAllowed, request }: {
       return
     }
     if (appending) {
-      const appended = await run(signal => createAgentVersion(workspaceID, appending.id, body, signal))
+      const appended = await run(signal => createAgentVersion(workspaceID, appending.agent.id, body, signal))
       if (appended) {
         setAppending(null)
         void message.success(`v${(appended as AgentVersion).version} 已保存`)
-        void qc.invalidateQueries({ queryKey: versionsKey(scope, appending.id) })
+        void qc.invalidateQueries({ queryKey: versionsKey(scope, appending.agent.id) })
       }
       return
     }
@@ -339,7 +366,7 @@ function AgentPanel({ scope, writable, deletable, chatAllowed, request }: {
               </div>
             </div>
             <Space wrap size={6}>
-              {writable && <Button icon={<PlusOutlined />} disabled={!versions.isSuccess} onClick={() => openAppend(current)}>追加版本</Button>}
+              {writable && <Button icon={<PlusOutlined />} disabled={!versions.isSuccess || versions.isFetching} onClick={() => openAppend(current)}>追加版本</Button>}
               {deletable && <Button danger aria-label={`删除 Agent ${current.name}`}
                 onClick={() => { setError(''); setToDelete(current) }}>删除</Button>}
             </Space>
@@ -350,7 +377,7 @@ function AgentPanel({ scope, writable, deletable, chatAllowed, request }: {
           {versions.isError ? <Alert role="alert" type="error" showIcon message={getAgentError(versions.error)}
             action={<Button size="small" onClick={() => void versions.refetch()}>重试</Button>} />
             : <Table<AgentVersion> key={current.id} rowKey="id" size="small" dataSource={versions.data ?? []}
-              loading={versions.isPending || envs.isPending} pagination={{ pageSize: 8, hideOnSinglePage: true }} scroll={{ x: 540 }}
+              loading={versions.isPending || envs.isPending} pagination={{ pageSize: 8, hideOnSinglePage: true }} scroll={{ x: 730 }}
               locale={{ emptyText: <Empty description="暂无版本" /> }}
               expandable={{
                 columnTitle: '配置', columnWidth: 54,
@@ -364,6 +391,7 @@ function AgentPanel({ scope, writable, deletable, chatAllowed, request }: {
                   bindings={envs.isSuccess ? envs.data : undefined} /> },
                 { title: '模型', render: (_, row) => readStringField(row.snapshot_json, 'model_profile_version_id')
                   ? <Badge status="success" text="已配置" /> : <Badge status="default" text="未配置" /> },
+                { title: '执行策略', render: (_, row) => <VersionPolicy version={row} /> },
                 { title: '创建时间', dataIndex: 'created_at', render: timeLabel },
                 Table.EXPAND_COLUMN,
                 ...((writable || chatAllowed) ? [{ title: '操作', render: (_: unknown, row: AgentVersion) => <Space size={10}>
@@ -374,23 +402,28 @@ function AgentPanel({ scope, writable, deletable, chatAllowed, request }: {
               ]} />}
         </section> : null}
       </ResourceBrowser>}
-    {writable && <Modal title={creating ? '新建 Agent' : appending ? `追加版本到 ${appending.name}` : publishing ? `发布 v${publishing.version}` : ''}
+    {writable && <Modal title={creating ? '新建 Agent' : appending ? `追加版本到 ${appending.agent.name}` : publishing ? `发布 v${publishing.version}` : ''}
+      width={editingVersion ? 740 : 480} centered destroyOnHidden
       open={creating || Boolean(appending) || Boolean(publishing)} onCancel={closeModal} onOk={() => form.submit()} okText={publishing ? '发布' : '保存'} cancelText="取消"
       confirmLoading={busy} cancelButtonProps={{ disabled: busy }} closable={!busy} keyboard={!busy} maskClosable={!busy}>
       {error && <Alert className="user-create-error" role="alert" type="error" showIcon message={error} />}
-      <Form form={form} layout="vertical" onFinish={save} disabled={busy} preserve={false}>
+      <Form form={form} layout="vertical" onFinish={save} disabled={busy} preserve={false}
+        onValuesChange={() => setError('')}
+        initialValues={appending?.config ?? (creating ? newAgentDefaults : undefined)}
+        className={editingVersion ? 'agent-version-editor' : undefined}>
         {creating && <>
           <Form.Item name="name" label="名称" rules={[{ required: true, message: '请输入名称' }]}><Input /></Form.Item>
-          <Form.Item name="description" label="描述"><Input /></Form.Item>
           <Form.Item name="template" label="模板类型" initialValue="general">
             <Select options={Object.entries(TEMPLATE_NAMES).map(([value, label]) => ({ value, label }))} />
           </Form.Item>
+          <Form.Item name="description" label="描述" className="full-row"><Input /></Form.Item>
         </>}
-        {(creating || appending) && <Form.Item name="system_prompt" label="系统提示词（字面量）" initialValue="">
-          <Input.TextArea rows={4} placeholder="例如：你是订单客服，回答要简洁。" />
+        {editingVersion && <Form.Item name="system_prompt" label="系统提示词（字面量）" className="full-row">
+          <Input.TextArea rows={3} placeholder={appending?.config.system_prompt_id || appending?.config.system_prompt_version_id
+            ? '已绑定提示词，填写后将替换原引用' : '例如：你是订单客服，回答要简洁。'} />
         </Form.Item>}
-        {(creating || appending) && <Form.Item name="user_prompt_id" label="首轮用户模板">
-          <Select allowClear loading={prompts.isFetching} placeholder="可选"
+        {editingVersion && <Form.Item name="user_prompt_id" label="首轮用户模板">
+          <Select allowClear loading={prompts.isFetching} placeholder={appending?.config.user_prompt_version_id ? '保留已绑定的模板版本' : '可选'}
             options={(prompts.isError ? [] : prompts.data ?? []).map(prompt => ({ value: prompt.id, label: prompt.name }))}
             notFoundContent={prompts.isError ? '无法读取提示词' : '暂无提示词'} />
         </Form.Item>}
@@ -399,10 +432,11 @@ function AgentPanel({ scope, writable, deletable, chatAllowed, request }: {
             options={modelOptions} notFoundContent={profiles.isError || modelVersions.isError ? '无法读取模型方案' : '暂无模型方案版本'} />
         </Form.Item>}
         {editingVersion && <Form.Item name="tool_ids" label="绑定工具"
+          tooltip="保存时固定所选工具的最新已发布版本"
           extra={tools.isError ? <Space>
             <Typography.Text type="danger">无法读取工具</Typography.Text>
             <Button type="link" size="small" onClick={() => void tools.refetch()}>重试</Button>
-          </Space> : '保存时固定所选工具的最新已发布版本'}>
+          </Space> : null}>
           <Select mode="multiple" showSearch optionFilterProp="label" placeholder="选择已发布工具"
             loading={tools.isFetching} disabled={busy || tools.isPending || tools.isError}
             options={tools.isError ? [] : tools.data ?? []} notFoundContent="当前空间暂无已发布工具" />
@@ -414,6 +448,30 @@ function AgentPanel({ scope, writable, deletable, chatAllowed, request }: {
             options={(knowledgeBases.data ?? []).map(kb => ({ value: kb.id, label: kb.name }))}
             notFoundContent="当前空间暂无知识库" />
         </Form.Item>}
+        {editingVersion && <>
+          <Form.Item name="skill_version_ids" label="已发布技能" className="full-row"
+            extra={skills.isError && <Button type="link" onClick={() => void skills.refetch()}>技能加载失败，重试</Button>}>
+            <Select mode="multiple" showSearch optionFilterProp="label" placeholder="选择技能版本"
+              loading={skills.isFetching} disabled={busy || skills.isPending || skills.isError}
+              options={skills.data ?? []} notFoundContent="当前空间暂无已发布技能" />
+          </Form.Item>
+          {(needsNetwork || skillTools.length > 0 || skillKBs.length > 0) &&
+            <Alert className="full-row" showIcon type={needsNetwork && !allowNetwork ? 'warning' : 'info'}
+              message={<Space wrap size={12}>
+                {needsNetwork && <span>{allowNetwork ? '所选技能需要联网' : '请为所选技能开启联网'}</span>}
+                {skillTools.length > 0 && <span>所需工具 · {skillTools.join('、')}</span>}
+                {skillKBs.length > 0 && <span>所需知识库 · {skillKBs.map(id =>
+                  knowledgeBases.data?.find(kb => kb.id === id)?.name ?? id).join('、')}</span>}
+              </Space>} />}
+          <Form.Item name="allow_network" label="允许联网" valuePropName="checked"
+            tooltip="关闭时，运行时将拒绝 REST、MCP 和 A2A 工具调用。">
+            <Switch checkedChildren="开启" unCheckedChildren="关闭" />
+          </Form.Item>
+          <Form.Item name="max_steps" label="最大步数" tooltip="每轮对话允许模型生成的次数，包括最终回答。"
+            rules={[{ required: true, type: 'integer', min: 1, max: 50, message: '请输入 1 到 50 之间的整数' }]}>
+            <InputNumber placeholder="1–50" />
+          </Form.Item>
+        </>}
         {publishing && <Form.Item name="env" label="目标环境" rules={[{ required: true, message: '请选择环境' }]} initialValue="dev">
           <Select options={ENVS.map(value => ({ value, label: value }))} />
         </Form.Item>}

@@ -13,6 +13,17 @@ type AgentSnapshot struct {
 	ToolIDs               []string         `json:"tool_ids,omitempty"`
 	ToolVersionIDs        []string         `json:"tool_version_ids,omitempty"`
 	KBIDs                 []string         `json:"kb_ids,omitempty"`
+	SkillVersionIDs       []string         `json:"skill_version_ids,omitempty"`
+	AllowNetwork          bool             `json:"allow_network,omitempty"`
+	NetworkPolicySet      bool             `json:"network_policy_set,omitempty"`
+	MaxSteps              int              `json:"max_steps,omitempty"`
+}
+
+func EffectiveMaxSteps(steps int) int {
+	if steps <= 0 {
+		return 6
+	}
+	return steps
 }
 
 type PromptSelection struct {

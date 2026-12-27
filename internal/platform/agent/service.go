@@ -9,6 +9,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/yz1qaq/asterflow/internal/domain"
+	"github.com/yz1qaq/asterflow/internal/platform/skill"
+	"github.com/yz1qaq/asterflow/internal/runtime/engine"
+	"github.com/yz1qaq/asterflow/internal/runtime/skillrunner"
 )
 
 var ErrInvalidArgument = errors.New("invalid agent argument")
@@ -27,15 +30,22 @@ type ModelProfileVersionChecker interface {
 
 type ToolVersionResolver interface {
 	ResolvePublishedToolVersionID(ctx context.Context, workspaceID, toolID string) (string, error)
+	GetToolMeta(ctx context.Context, ToolID string) (*domain.Tool, error)
 }
 
 type KBResolver interface {
 	KBExists(ctx context.Context, workspaceID, kbID string) (bool, error)
 }
 
+// SkillResolver 按快照指定的技能版本读取配置。
+type SkillResolver interface {
+	GetSpec(ctx context.Context, versionID string) (*skill.Spec, error)
+}
+
 type Store interface {
 	CreateAgentWithInitialVersion(context.Context, *domain.Agent, *domain.AgentVersion) error
 	AppendAgentVersion(context.Context, string, *domain.AgentVersion) error
+	AppendAgentVersionAndBindDev(context.Context, string, string, *domain.AgentVersion) error
 	GetAgent(context.Context, string, string) (*domain.Agent, error)
 	DeleteAgent(ctx context.Context, workspaceID, agentID string) error
 	ListAgents(context.Context, string) ([]*domain.Agent, error)
@@ -52,6 +62,7 @@ type Service struct {
 	models  ModelProfileVersionChecker
 	tools   ToolVersionResolver
 	kbs     KBResolver
+	skills  SkillResolver
 }
 
 func NewService(store Store, prompts PromptVersionChecker, models ModelProfileVersionChecker) *Service {
@@ -69,6 +80,9 @@ type VersionInput struct {
 	GenerationConfig      domain.GenerationConfig `json:"generation_config"`
 	ToolIDs               []string                `json:"tool_ids"`
 	KBIDs                 []string                `json:"kb_ids"`
+	SkillVersionIDs       []string                `json:"skill_version_ids"`
+	AllowNetwork          *bool                   `json:"allow_network,omitempty"`
+	MaxSteps              int                     `json:"max_steps"`
 }
 
 type CreateAgentRequest struct {
@@ -78,6 +92,19 @@ type CreateAgentRequest struct {
 	Description string `json:"description"`
 	Template    string `json:"template"`
 	VersionInput
+}
+
+func (s *Service) ConfigureToolResolver(tools ToolVersionResolver) {
+	s.tools = tools
+}
+
+func (s *Service) ConfigureKBResolver(kbs KBResolver) {
+	s.kbs = kbs
+}
+
+func (s *Service) ConfigureSkillResolver(skills SkillResolver) {
+	// 启动时保存解析器，构建或恢复快照时再按版本读取技能。
+	s.skills = skills
 }
 
 func (s *Service) buildSnapshot(ctx context.Context, workspaceID, agentID string, in VersionInput) (string, error) {
@@ -145,6 +172,16 @@ func (s *Service) buildSnapshot(ctx context.Context, workspaceID, agentID string
 		return "", err
 	}
 
+	allowNetwork := true
+	if in.AllowNetwork != nil {
+		allowNetwork = *in.AllowNetwork
+	}
+
+	skillVersionIDs, err := s.resolveSnapshotSkills(ctx, workspaceID, in.SkillVersionIDs, toolIDs, kbIDs, allowNetwork)
+	if err != nil {
+		return "", err
+	}
+
 	encoded, err := json.Marshal(domain.AgentSnapshot{
 		ID:                    agentID,
 		SystemPrompt:          system,
@@ -158,6 +195,10 @@ func (s *Service) buildSnapshot(ctx context.Context, workspaceID, agentID string
 		ToolIDs:               toolIDs,
 		ToolVersionIDs:        toolVersionIDs,
 		KBIDs:                 kbIDs,
+		SkillVersionIDs:       skillVersionIDs,
+		AllowNetwork:          allowNetwork,
+		NetworkPolicySet:      true,
+		MaxSteps:              domain.EffectiveMaxSteps(in.MaxSteps),
 	})
 	if err != nil {
 		return "", fmt.Errorf("marshal agent snapshot: %w", err)
@@ -221,6 +262,101 @@ func (s *Service) AppendVersion(
 		return nil, err
 	}
 	return version, nil
+}
+
+// 基于dev 当前配置追加一个技能版本
+func (s *Service) AttachSkillVersion(ctx context.Context, workspaceID, agentID, skillVersionID, actor string) (*domain.AgentVersion, error) {
+	workspaceID = strings.TrimSpace(workspaceID)
+	id, err := uuid.Parse(strings.TrimSpace(skillVersionID))
+	if err != nil {
+		return nil, fmt.Errorf(
+			"%w: skill_version_id must be a UUID",
+			ErrInvalidArgument,
+		)
+	}
+	// 获取 dev 环境当前指向的 Agent 版本。
+	dev, err := s.GetEnvBinding(
+		ctx, workspaceID, agentID, "dev",
+	)
+	if err != nil {
+		return nil, err
+	}
+	// 获取完整版本记录，并检查工作空间和 Agent 归属。
+	base, err := s.GetOwnedVersion(
+		ctx, workspaceID, agentID, dev.VersionID,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	// 将旧版本快照解析为独立的 Go 对象。
+	var snap domain.AgentSnapshot
+	if err := json.Unmarshal(
+		[]byte(base.SnapshotJSON), &snap,
+	); err != nil {
+		return nil, fmt.Errorf("decode agent snapshot: %w", err)
+	}
+
+	// 已经绑定相同技能版本时，直接返回原版本。
+	vid := id.String()
+
+	for _, existing := range snap.SkillVersionIDs {
+		if existing == vid {
+			return base, nil
+		}
+	}
+
+	// 重新检查知识库是否仍然属于当前工作空间。
+	snap.KBIDs, err = s.resolveSnapshotKBs(
+		ctx, workspaceID, snap.KBIDs,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	// 兼容旧快照，未设置联网策略时默认允许联网。
+	allowNetwork := !snap.NetworkPolicySet || snap.AllowNetwork
+
+	// 在原有技能版本列表中追加新技能版本。
+	requested := append(snap.SkillVersionIDs, vid)
+
+	// 校验所有技能的发布状态、空间归属和权限依赖。
+	snap.SkillVersionIDs, err = s.resolveSnapshotSkills(
+		ctx,
+		workspaceID,
+		requested,
+		snap.ToolIDs,
+		snap.KBIDs,
+		allowNetwork,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	// 将修改后的快照重新序列化。
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		return nil, fmt.Errorf("marshal agent snapshot: %w", err)
+	}
+
+	// 构建新的 Agent 版本对象。
+	next := &domain.AgentVersion{
+		ID:           uuid.NewString(),
+		AgentID:      base.AgentID,
+		SnapshotJSON: string(raw),
+		CreatedBy:    actor,
+	}
+
+	// base.ID 是读取时的 dev 版本。
+	// Store 会在获取行锁后再次核对。
+	if err := s.store.AppendAgentVersionAndBindDev(
+		ctx, workspaceID, base.ID, next,
+	); err != nil {
+		return nil, err
+	}
+
+	return next, nil
+
 }
 
 func (s *Service) Delete(ctx context.Context, workspaceID, agentID string) error {
@@ -325,32 +461,67 @@ func (s *Service) GetOwnedVersion(ctx context.Context, workspaceID, agentID, ver
 	return version, nil
 }
 
-// GetRuntimeSnapshot 加载会话指定的 Agent 版本，在使用前复核知识库归属。
-func (s *Service) GetRuntimeSnapshot(ctx context.Context, workspaceID, agentID, versionID string) (domain.AgentSnapshot, error) {
-	var snapshot domain.AgentSnapshot
+// GetRuntimeSnapshot 按会话固定的 Agent 版本恢复知识库、网络策略和技能。
+func (s *Service) GetRuntimeSnapshot(ctx context.Context, workspaceID, agentID, versionID string) (engine.AgentSnapshot, error) {
+
 	version, err := s.GetOwnedVersion(ctx, workspaceID, agentID, versionID)
 	if err != nil {
-		return domain.AgentSnapshot{}, err
+		return engine.AgentSnapshot{}, err
 	}
-	if err := json.Unmarshal([]byte(version.SnapshotJSON), &snapshot); err != nil {
-		return domain.AgentSnapshot{}, fmt.Errorf("decode agent snapshot: %w", err)
+	var snap domain.AgentSnapshot
+	if err := json.Unmarshal([]byte(version.SnapshotJSON), &snap); err != nil {
+		return engine.AgentSnapshot{}, fmt.Errorf("decode agent snapshot: %w", err)
 	}
 
-	// 复用创建版本时的检查，只向引擎传递当前仍可访问的完整范围。
-	ids, err := s.resolveSnapshotKBs(ctx, workspaceID, snapshot.KBIDs)
+	// 兼容旧版本快照，旧版本默认允许访问网络。
+	if !snap.NetworkPolicySet {
+		snap.AllowNetwork = true
+	}
+
+	//重新检查知识库是否属于当前空间
+	snap.KBIDs, err = s.resolveSnapshotKBs(ctx, workspaceID, snap.KBIDs)
 	if err != nil {
-		return domain.AgentSnapshot{}, err
+		return engine.AgentSnapshot{}, err
 	}
-	snapshot.KBIDs = ids
-	return snapshot, nil
-}
 
-func (s *Service) ConfigureToolResolver(tools ToolVersionResolver) {
-	s.tools = tools
-}
+	// 已绑定技能却没有配置解析器时，不能静默跳过。
+	if len(snap.SkillVersionIDs) > 0 && s.skills == nil {
+		return engine.AgentSnapshot{}, errors.New("skill resolver is not configured")
+	}
 
-func (s *Service) ConfigureKBResolver(kbs KBResolver) {
-	s.kbs = kbs
+	// 将数据库快照包装为运行时快照。
+	result := engine.AgentSnapshot{
+		AgentSnapshot: snap,
+	}
+
+	// 根据快照固定的技能版本 ID，逐个恢复技能内容。
+	for _, vid := range snap.SkillVersionIDs {
+		sp, err := s.skills.GetSpec(ctx, vid)
+		if err != nil {
+			return engine.AgentSnapshot{}, fmt.Errorf("resolve skill version %s: %w", vid, err)
+		}
+
+		// 复核技能归属和发布状态。
+		if sp.WorkspaceID != workspaceID ||
+			sp.Status != "published" {
+			return engine.AgentSnapshot{}, fmt.Errorf("%w: skill version not available", ErrInvalidArgument)
+		}
+
+		// 将平台层的技能转换为运行时需要的结构。
+		result.Skills = append(result.Skills, skillrunner.Spec{
+			VersionID:              sp.VersionID,
+			Name:                   sp.Name,
+			Description:            sp.Description,
+			Body:                   sp.Body,
+			AllowedTools:           sp.AllowedTools,
+			AllowedKBs:             sp.AllowedKBs,
+			DisableModelInvocation: sp.DisableModelInvocation,
+			RequiresNetwork:        sp.RequiresNetwork,
+		})
+	}
+
+	return result, nil
+
 }
 
 func (s *Service) resolveSnapshotTools(
@@ -423,6 +594,102 @@ func (s *Service) resolveSnapshotKBs(ctx context.Context, workspaceID string, re
 
 		seen[kbID] = true
 		ids = append(ids, kbID)
+	}
+	return ids, nil
+}
+
+// 校验技能所需权限,并按首次出现的顺序固定版本
+func (s *Service) resolveSnapshotSkills(ctx context.Context, workspaceID string,
+	requestedSkill, toolIDs, kbIDs []string, AllowNetwork bool) ([]string, error) {
+	if len(requestedSkill) == 0 {
+		return nil, nil
+	}
+	if s.skills == nil {
+		return nil, errors.New("skill resolver is not configured")
+	}
+
+	if len(toolIDs) > 0 && s.tools == nil {
+		return nil, errors.New("tool version resolver is not configured")
+	}
+
+	//技能按名称声明工具,只收集当前agent,已绑定的工具名
+	toolNames := make(map[string]bool, len(toolIDs))
+	for _, id := range toolIDs {
+		meta, err := s.tools.GetToolMeta(ctx, id)
+		if err != nil {
+			return nil, fmt.Errorf("get tool %s: %w", id, err)
+		}
+		if meta.WorkspaceID != workspaceID {
+			return nil, fmt.Errorf("%w: tool outside workspace", ErrInvalidArgument)
+		}
+		toolNames[meta.Name] = true
+	}
+
+	//将已经绑定的知识库ID 转为集合, 方便后续检查
+	boundKBs := make(map[string]bool, len(kbIDs))
+	for _, id := range kbIDs {
+		boundKBs[id] = true
+	}
+
+	var ids []string
+	seen := make(map[string]bool, len(requestedSkill))
+	names := make(map[string]bool, len(requestedSkill))
+
+	for _, raw := range requestedSkill {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+
+		//把UUID规范化,避免同一个版本被重复绑定
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			return nil, fmt.Errorf("%w: invalid skill version ID", ErrInvalidArgument)
+		}
+		vid := id.String()
+		if seen[vid] {
+			continue
+		}
+
+		//读取技能配置,检查工作空间和发布状态
+		sp, err := s.skills.GetSpec(ctx, vid)
+		if errors.Is(err, skill.ErrSkillNotFound) {
+			return nil, fmt.Errorf("%w: skill version not available", ErrInvalidArgument)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("resolve skill version %s: %w", vid, err)
+		}
+
+		if sp.WorkspaceID != workspaceID || sp.Status != "published" {
+			return nil, fmt.Errorf("%w: skill version not available", ErrInvalidArgument)
+		}
+
+		//同一版本已在上面去重,Eino按名称加载,不能让两个版本共同一个名字
+		if names[sp.Name] {
+			return nil, fmt.Errorf("%w:duplicate skill name %q", ErrInvalidArgument, sp.Name)
+		}
+		names[sp.Name] = true
+
+		//技能需要联网,但是agent禁止联网
+		if sp.RequiresNetwork && !AllowNetwork {
+			return nil, fmt.Errorf("%w: skill %s requires network", ErrInvalidArgument, sp.Name)
+		}
+
+		for _, name := range sp.AllowedTools {
+			if !toolNames[name] {
+				return nil, fmt.Errorf("%w: skill %s requires tool %s", ErrInvalidArgument, sp.Name, name)
+			}
+		}
+
+		//技能要求的知识库也必须已经绑定给agent
+		for _, kbID := range sp.AllowedKBs {
+			if !boundKBs[kbID] {
+				return nil, fmt.Errorf("%w: skill %s requires KB %s", ErrInvalidArgument, sp.Name, kbID)
+			}
+		}
+		// 全部检查通过后才允许写入快照。
+		seen[vid] = true
+		ids = append(ids, vid)
 	}
 	return ids, nil
 }

@@ -241,3 +241,82 @@ func TestAgentReadAndPublish(t *testing.T) {
 		t.Fatal("database must reject invalid snapshot json")
 	}
 }
+
+func TestAppendAgentVersionAndBindDev(t *testing.T) {
+	ctx, pool := t.Context(), newAgentTestPool(t)
+	store := NewPostgresStore(pool)
+	a := &domain.Agent{ID: uuid.NewString(), WorkspaceID: "shop", Name: "support"}
+	v1 := &domain.AgentVersion{ID: uuid.NewString(), SnapshotJSON: "{}"}
+	if err := store.CreateAgentWithInitialVersion(ctx, a, v1); err != nil {
+		t.Fatal(err)
+	}
+	newVersion := func() *domain.AgentVersion {
+		return &domain.AgentVersion{ID: uuid.NewString(), AgentID: a.ID, SnapshotJSON: "{}", CreatedBy: "editor"}
+	}
+	assertState := func(devID string, count int) {
+		t.Helper()
+		binding, err := store.GetAgentEnv(ctx, a.WorkspaceID, a.ID, "dev")
+		if err != nil || binding.VersionID != devID {
+			t.Fatalf("dev = %+v, err = %v, want %s", binding, err, devID)
+		}
+		versions, err := store.ListAgentVersions(ctx, a.WorkspaceID, a.ID)
+		if err != nil || len(versions) != count {
+			t.Fatalf("version count = %d, err = %v, want %d", len(versions), err, count)
+		}
+	}
+	// v2 是普通追加。此时 dev 的基准依旧是 v1。
+	v2 := newVersion()
+	if err := store.AppendAgentVersion(ctx, "shop", v2); err != nil {
+		t.Fatal(err)
+	}
+	assertState(v1.ID, 2)
+	if err := store.AppendAgentVersionAndBindDev(ctx, "shop", "", newVersion()); err == nil {
+		t.Fatal("empty base should not become an ordinary append")
+	}
+	if err := store.AppendAgentVersionAndBindDev(ctx, "elsewhere", v1.ID, newVersion()); !errors.Is(err, ErrAgentNotFound) {
+		t.Fatalf("other workspace: %v", err)
+	}
+	if err := store.AppendAgentVersionAndBindDev(ctx, "shop", v2.ID, newVersion()); !errors.Is(err, ErrAgentDevChanged) {
+		t.Fatalf("latest is not dev: %v", err)
+	}
+	assertState(v1.ID, 2)
+
+	// 两次订阅都从 v1 开始。仅一个能提交，另一个应提示基准已变化。
+	start := make(chan struct{})
+	candidates := []*domain.AgentVersion{newVersion(), newVersion()}
+	errs := make([]error, len(candidates))
+	var wg sync.WaitGroup
+	for i, candidate := range candidates {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			errs[i] = store.AppendAgentVersionAndBindDev(ctx, "shop", v1.ID, candidate)
+		}()
+	}
+	close(start)
+	wg.Wait()
+	winner := 0
+	if errs[0] != nil {
+		winner = 1
+	}
+	if errs[winner] != nil || !errors.Is(errs[1-winner], ErrAgentDevChanged) {
+		t.Fatalf("concurrent results: %v", errs)
+	}
+	v3 := candidates[winner]
+	if v3.Version != 3 || v3.CreatedAt.IsZero() || candidates[1-winner].Version != 0 {
+		t.Fatalf("unexpected version writeback: %+v, %+v", candidates[0], candidates[1])
+	}
+	assertState(v3.ID, 3)
+
+	// 仅在独立测试 schema 拒绝 dev 更新，证明已执行的版本插入也会回滚。
+	if _, err := pool.Exec(ctx, "ALTER TABLE agent_envs ADD CONSTRAINT reject_dev_update CHECK (env <> 'dev') NOT VALID"); err != nil {
+		t.Fatal(err)
+	}
+	v4 := newVersion()
+	err := store.AppendAgentVersionAndBindDev(ctx, "shop", v3.ID, v4)
+	if err == nil || !strings.Contains(err.Error(), "reject_dev_update") || v4.Version != 0 {
+		t.Fatalf("failed dev update: %+v, %v", v4, err)
+	}
+	assertState(v3.ID, 3)
+}

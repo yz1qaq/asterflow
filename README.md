@@ -320,3 +320,30 @@ flowchart LR
 API 与 Worker 从同一份环境配置选择嵌入模型，默认 `local`，无需模型凭据。选择 `openai` 时设置 `ASTERFLOW_EMBEDDER_KIND`、`ASTERFLOW_EMBEDDER_BASE_URL`、`ASTERFLOW_EMBEDDER_API_KEY` 和 `ASTERFLOW_EMBEDDER_MODEL`。当前索引维度固定为 1536。切换模型后需用新模型重建已有文档向量，建议先在新知识库同步并验证。详见 [G10 验收记录](docs/delivery/G10-VERIFICATION.md)。
 
 同一文档在 Worker 处理期间再次修改，可以直接同步新版。Worker 写入分块时在事务中检查正文哈希，已过时的任务在任务列表中显示「已有更新版本」。
+
+## 技能发布、订阅与运行
+
+在「技能管理」新建技能草稿，编辑 YAML 声明和 Markdown 正文。发布时会检查声明引用的工具和知识库是否属于当前空间。在已发布版本的详情中选择「订阅到 Agent」，目标 Agent 的 dev 版本会绑定该技能的具体版本。也可以在 Agent 版本表单中选择技能。
+
+新建会话时选择绑定了技能的 Agent 版本。发送 `/refund 查询这笔订单能否退款` 可显式选择名为 `refund` 的技能。模型成功加载正文后，聊天页会显示技能触发事件。已有会话继续使用创建时选定的 Agent 版本。
+
+```mermaid
+flowchart TD
+    UI[React 技能管理] --> Access[Gin 身份与工作空间中间件]
+    Access --> Handler[SkillHandler]
+    Handler --> Skill[skill.Service 发布校验与订阅]
+    Handler --> Agent[agent.Service 绑定版本]
+    Skill --> References[Tool 服务与 KB 服务]
+    Skill --> Versions[(技能版本)]
+    Skill --> Subscriptions[(订阅记录)]
+    Agent --> Snapshot[(Agent 版本快照与 dev)]
+    Chat[会话固定的 Agent 版本] --> Resolve[agent.Service 恢复技能版本]
+    Snapshot --> Resolve
+    Versions --> Resolve
+    Resolve --> ADK[Eino ADK 与 Skill Middleware]
+    ADK --> Disclosure[首次发送摘要，触发后返回正文]
+    ADK --> Policy[按 Agent 和技能范围校验工具与知识库]
+    ADK --> Trigger[技能事件、触发计数与审计记录]
+```
+
+本地验收与固定 Final 的实现差异见 [G11 验收记录](docs/delivery/G11-VERIFICATION.md)。

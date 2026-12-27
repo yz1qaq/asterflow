@@ -1,0 +1,122 @@
+--- a/internal/runtime/engine/tool_events.go
++++ b/internal/runtime/engine/tool_events.go
+@@ -9,6 +9,7 @@
+ 	"github.com/cloudwego/eino/adk"
+ 	"github.com/cloudwego/eino/compose"
+ 	"github.com/cloudwego/eino/schema"
++	"github.com/yz1qaq/asterflow/internal/runtime/skillrunner"
+ )
+
+ type toolBatchGuard struct {
+@@ -17,9 +18,54 @@
+ 	mu           sync.RWMutex
+ 	denied       map[string]string
+ 	skillEnabled bool
++	activeSkill  *skillrunner.Spec
+ }
+
+ var errSkillTrigger = errors.New("emit skill trigger")
++
++// activateSkill 只记录本次 Run 已通过校验的技能。
++func (g *toolBatchGuard) activateSkill(spec skillrunner.Spec) {
++	g.mu.Lock()
++	defer g.mu.Unlock()
++	g.activeSkill = &spec
++}
++
++// activeSkillSnapshot 返回当前技能的浅拷贝，权限切片只读。
++func (g *toolBatchGuard) activeSkillSnapshot() *skillrunner.Spec {
++	g.mu.RLock()
++	defer g.mu.RUnlock()
++	if g.activeSkill == nil {
++		return nil
++	}
++	cloned := *g.activeSkill
++	return &cloned
++}
++
++// BeforeModelRewriteState 在每次请求模型前筛选可见工具。
++func (g *toolBatchGuard) BeforeModelRewriteState(
++	ctx context.Context, state *adk.ChatModelAgentState, _ *adk.ModelContext,
++) (context.Context, *adk.ChatModelAgentState, error) {
++	active := g.activeSkillSnapshot()
++	if active == nil {
++		// 尚未激活技能，保留 Agent 原有的工具目录。
++		return ctx, state, nil
++	}
++
++	allowed := make(map[string]bool, len(active.AllowedTools))
++	for _, name := range active.AllowedTools {
++		allowed[name] = true
++	}
++
++	// 只从已有工具中筛选，空白名单会得到空列表。
++	filtered := make([]*schema.ToolInfo, 0, len(state.ToolInfos))
++	for _, info := range state.ToolInfos {
++		if info != nil && allowed[info.Name] {
++			filtered = append(filtered, info)
++		}
++	}
++	state.ToolInfos = filtered
++	return ctx, state, nil
++}
+
+ // AfterModelRewriteState 在执行任何工具之前拿到完整的助手消息，包括流式拼接后的参数。
+ func (g *toolBatchGuard) AfterModelRewriteState(ctx context.Context, state *adk.ChatModelAgentState, _ *adk.ModelContext) (context.Context, *adk.ChatModelAgentState, error) {
+--- a/internal/runtime/engine/skills.go
++++ b/internal/runtime/engine/skills.go
+@@ -50,8 +50,10 @@
+ }
+
+ // 把本轮技能目录挂载到Eino Agent, 返回是否注册了skill工具
+-func configureSkills(ctx context.Context, config *adk.ChatModelAgentConfig, messages []*schema.Message,
+-	in RunInput, send func(EventType, any) error) (bool, error) {
++func configureSkills(
++	ctx context.Context, config *adk.ChatModelAgentConfig, messages []*schema.Message,
++	in RunInput, batch *toolBatchGuard, send func(EventType, any) error,
++) (bool, error) {
+ 	//获取用户明确指定的技能和本轮可见的技能目录
+ 	exp, backend := skillBackendForTurn(messages, in.Skills)
+ 	if backend == nil {
+@@ -61,7 +63,8 @@
+ 		config.Instruction += fmt.Sprintf("\n\n用户已显式选择 Skill %q。先调用 skill 工具加载该 Skill，再处理用户请求。", exp)
+ 	}
+ 	handler, err := einoskill.NewMiddleware(ctx, &einoskill.Config{
+-		Backend: backend,
++		Backend:    backend,
++		UseChinese: true,
+ 		BuildContent: func(_ context.Context, loaded einoskill.Skill, _ string) (string, error) {
+ 			spec, ok := skillrunner.Find(in.Skills, loaded.Name)
+ 			if !ok {
+@@ -71,6 +74,8 @@
+ 			if spec.RequiresNetwork && !in.AllowNetwork {
+ 				return fmt.Sprintf("技能 %q 需要网络访问,当前agent 版本未授权网络", spec.Name), nil
+ 			}
++			// 通过校验后才激活，下一次模型请求会读取这里保存的技能。
++			batch.activateSkill(spec)
+ 			//客户端接收到技能名,模型通过工具结果收到正文
+ 			if err := send(EventSkillTrigger, map[string]string{"name": spec.Name}); err != nil {
+ 				return "", fmt.Errorf("%w: %w", errSkillTrigger, err)
+--- a/internal/runtime/engine/adk.go
++++ b/internal/runtime/engine/adk.go
+@@ -138,7 +138,9 @@
+ 		Name: "asterflow", Description: "AsterFlow conversation agent",
+ 		Instruction: system, Model: chatModel, MaxIterations: 6,
+ 	}
+-	hasSkills, err := configureSkills(ctx, config, messages, in, sendToolEvent)
++	// 每次 Run 独立创建，技能回调和模型中间件共享同一个 batch。
++	batch := &toolBatchGuard{policy: policy}
++	hasSkills, err := configureSkills(ctx, config, messages, in, batch, sendToolEvent)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -153,8 +155,7 @@
+ 		if err != nil {
+ 			return nil, fmt.Errorf("create tool-call patch middleware: %w", err)
+ 		}
+-		// 拒绝表只属于本次 Run，避免同时聊天的会话共享范围。
+-		batch := &toolBatchGuard{policy: policy, skillEnabled: hasSkills}
++		batch.skillEnabled = hasSkills
+ 		config.Handlers = append(config.Handlers, patch, batch)
+ 		config.ToolsConfig = adk.ToolsConfig{ToolsNodeConfig: compose.ToolsNodeConfig{
+ 			Tools: tools, ExecuteSequentially: true,

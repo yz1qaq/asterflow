@@ -280,6 +280,47 @@ type RolePermission struct {
 	Action   string
 }
 
+type Skill struct {
+	ID          uuid.UUID
+	WorkspaceID string
+	Name        string
+	Category    string
+	CreatedBy   string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
+type SkillSubscription struct {
+	ID          int64
+	SkillID     uuid.UUID
+	VersionID   uuid.UUID
+	AgentID     string
+	WorkspaceID string
+	CreatedAt   time.Time
+}
+
+type SkillTrigger struct {
+	ID             uuid.UUID
+	ConversationID uuid.UUID
+	SkillVersionID uuid.UUID
+	TriggeredAt    time.Time
+	Success        bool
+	WorkspaceID    string
+	SkillName      string
+	Source         string
+}
+
+type SkillVersion struct {
+	ID              uuid.UUID
+	SkillID         uuid.UUID
+	Version         int32
+	FrontmatterJson string
+	BodyMd          string
+	Status          string
+	CreatedBy       string
+	CreatedAt       time.Time
+}
+
 type Tool struct {
 	ID                uuid.UUID
 	WorkspaceID       string

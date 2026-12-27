@@ -1,0 +1,63 @@
+--- a/internal/api/v1/conversation.go
++++ b/internal/api/v1/conversation.go
+@@ -1,12 +1,14 @@
+ package v1
+
+ import (
++	"cmp"
+ 	"errors"
+ 	"net/http"
+ 	"strconv"
+
+ 	"github.com/gin-gonic/gin"
+ 	"github.com/yz1qaq/asterflow/internal/api/middleware"
++	"github.com/yz1qaq/asterflow/internal/domain"
+ 	"github.com/yz1qaq/asterflow/internal/platform/agent"
+ 	"github.com/yz1qaq/asterflow/internal/platform/conversation"
+ 	"github.com/yz1qaq/asterflow/internal/platform/prompt"
+@@ -92,7 +94,44 @@
+ 		writeConversationError(c, err)
+ 		return
+ 	}
+-	c.JSON(http.StatusOK, gin.H{"conversation": found, "messages": messages})
++	c.JSON(http.StatusOK, gin.H{"conversation": found, "messages": visibleConversationMessages(messages)})
++}
++
++// visibleConversationMessages 仅过滤会话详情响应，保留模型回放所需的原始记录。
++func visibleConversationMessages(messages []*domain.Message) []domain.Message {
++	visible := make([]domain.Message, 0, len(messages))
++	hidden := make(map[string]bool)
++
++	for _, msg := range messages {
++		if msg == nil {
++			continue
++		}
++		// 同一个调用 ID 在后续批次可能被复用。
++		if msg.Role != "tool" {
++			clear(hidden)
++		} else if msg.ToolCallID != nil && hidden[*msg.ToolCallID] {
++			continue
++		}
++
++		view := *msg
++		if msg.Role == "assistant" && len(msg.ToolCalls) > 0 {
++			// 另建切片，避免覆盖原消息中的调用和结果。
++			view.ToolCalls = nil
++			for _, call := range msg.ToolCalls {
++				// 内置 skill 没有平台工具 ID，保留同名的业务工具。
++				if call.Name == "skill" && call.ToolID == "" && call.ToolVersionID == "" {
++					hidden[cmp.Or(call.ProviderCallID, call.ID)] = true
++					continue
++				}
++				view.ToolCalls = append(view.ToolCalls, call)
++			}
++			if len(view.ToolCalls) == 0 && view.Content == "" {
++				continue
++			}
++		}
++		visible = append(visible, view)
++	}
++	return visible
+ }
+
+ func (h *ConversationHandler) Delete(c *gin.Context) {

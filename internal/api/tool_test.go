@@ -670,7 +670,7 @@ func TestToolRegistryHTTP(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if identity != (domain.ToolIdentity{ToolID: item.ID, VersionID: tc.id}) {
+			if identity != (domain.ToolIdentity{ToolID: item.ID, VersionID: tc.id, RequiresNetwork: true}) {
 				t.Fatalf("wrong identity for pinned version: %+v", identity)
 			}
 			info, err := built.Info(ctx)

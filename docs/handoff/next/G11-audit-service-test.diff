@@ -1,0 +1,60 @@
+--- a/cmd/migrate/skill_test.go
++++ b/cmd/migrate/skill_test.go
+@@ -1,7 +1,10 @@
+ package main
+
+ import (
++	"bytes"
++	"log"
+ 	"path/filepath"
++	"strings"
+ 	"testing"
+
+ 	"github.com/google/uuid"
+@@ -130,17 +133,29 @@
+
+ 	// 同一会话可以先由用户点名，之后再由模型自主触发同一版本。
+ 	store := audit.NewPostgresStore(pgstore.New(db.conn))
++	service := audit.NewService(store)
+ 	skillVersion := uuid.New()
+ 	trigger := domain.SkillTriggerInput{
+ 		WorkspaceID: "shop", ConversationID: conv.String(),
+-		SkillVersionID: skillVersion.String(), SkillName: "refund",
+-	}
+-
++		SkillVersionID: skillVersion.String(), SkillName: "refund", Source: "other",
++	}
++
++	// 让 PostgreSQL 拒绝非法来源，确认审计记录失败后仍能继续写下一条。
++	var logs bytes.Buffer
++	defer log.SetOutput(log.Writer())
++	log.SetOutput(&logs)
++	service.RecordSkillTrigger(db.ctx, trigger)
++	if !strings.Contains(logs.String(), conv.String()) || !strings.Contains(logs.String(), "refund") ||
++		!strings.Contains(logs.String(), "23514") {
++		t.Fatalf("missing trigger error context: %s", logs.String())
++	}
++	if db.count(t, "SELECT count(*) FROM skill_triggers") != 0 {
++		t.Fatal("failed trigger unexpectedly persisted")
++	}
++	logs.Reset()
+ 	for _, source := range []string{"user", "model"} {
+ 		trigger.Source = source
+-		if err := store.InsertSkillTrigger(db.ctx, trigger); err != nil {
+-			t.Fatal(err)
+-		}
++		service.RecordSkillTrigger(db.ctx, trigger)
+ 		var n int
+ 		err := db.conn.QueryRow(db.ctx, `SELECT count(*) FROM skill_triggers
+ 			WHERE workspace_id = 'shop' AND conversation_id = $1 AND skill_version_id = $2
+@@ -149,6 +164,10 @@
+ 		if err != nil || n != 1 {
+ 			t.Fatalf("trigger %s: count=%d err=%v", source, n, err)
+ 		}
++	}
++
++	if logs.Len() != 0 {
++		t.Fatalf("unexpected successful trigger log: %s", logs.String())
+ 	}
+
+ 	// 即使绕过 Go 直接写入，数据库也应拒绝缺失的技能版本。

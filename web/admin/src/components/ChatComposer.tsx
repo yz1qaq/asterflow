@@ -5,7 +5,7 @@ import { listAgentVersions } from '@/api/agents'
 import { getChatError, streamChat } from '@/api/chat'
 import type { Conversation } from '@/api/conversations'
 import { listPromptVersions, parsePromptVariables } from '@/api/prompts'
-import { applyToolEvent, type LiveToolCall } from '@/components/ChatToolActivity'
+import { applyRunEvent, finishPendingTools, type RunActivity } from '@/components/ChatRunActivity'
 
 export function readStringField(json: string | undefined, key: string) {
   if (!json) return ''
@@ -17,14 +17,14 @@ export function readStringField(json: string | undefined, key: string) {
   }
 }
 
-export function ChatComposer({ workspaceID, userID, conversation, firstTurn, onDone, onDraftChange, onToolsChange }: {
+export function ChatComposer({ workspaceID, userID, conversation, firstTurn, onDone, onDraftChange, onActivityChange }: {
   workspaceID: string
   userID: string
   conversation: Conversation
   firstTurn: boolean
   onDone: () => Promise<void>
   onDraftChange: Dispatch<SetStateAction<string>>
-  onToolsChange: Dispatch<SetStateAction<LiveToolCall[]>>
+  onActivityChange: Dispatch<SetStateAction<RunActivity[]>>
 }) {
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
@@ -77,7 +77,7 @@ export function ChatComposer({ workspaceID, userID, conversation, firstTurn, onD
     abortRef.current = controller
     setBusy(true)
     onDraftChange('')
-    onToolsChange([])
+    onActivityChange([])
     try {
       let completed = false
       for await (const event of streamChat(
@@ -87,8 +87,8 @@ export function ChatComposer({ workspaceID, userID, conversation, firstTurn, onD
           const content = event.data.content
           onDraftChange(prev => prev + content)
         }
-        if (event.type === 'tool_call' || event.type === 'tool_result') {
-          onToolsChange(prev => applyToolEvent(prev, event))
+        if (event.type === 'skill_trigger' || event.type === 'tool_call' || event.type === 'tool_result') {
+          onActivityChange(prev => applyRunEvent(prev, event))
         }
         if (event.type === 'run_failed') {
           const reason = event.data?.message
@@ -105,7 +105,7 @@ export function ChatComposer({ workspaceID, userID, conversation, firstTurn, onD
     } catch (err) {
       onDraftChange('')
       const status = controller.signal.aborted ? 'cancelled' : 'error'
-      onToolsChange(prev => prev.map(call => call.status === 'running' ? { ...call, status } : call))
+      onActivityChange(prev => finishPendingTools(prev, status))
       setError(getChatError(err))
     } finally {
       setBusy(false)
