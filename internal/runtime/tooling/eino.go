@@ -49,6 +49,26 @@ func (r *Registry) BuildInvokable(target *tool.ExecutionConfig) (einotool.Invoka
 	return &executorInvokableTool{info: info, executor: built.Executor}, nil
 }
 
+func sourceRequireNetwork(sourceType string) bool {
+	switch sourceType {
+	case "rest_api", "mcp_server", "a2a":
+		return true
+	default:
+		return false
+	}
+}
+
+const KBSearchSDKName = "search_knowledge_base"
+
+func isKBScopedTool(cfg *tool.ToolConfig) bool {
+	// 用版本配置里的 SDK 注册名识别工具，工作空间可以自定义展示名。
+	if cfg == nil || cfg.SourceType != "internal_sdk" {
+		return false
+	}
+	name, _ := cfg.EndpointConfig["sdk_name"].(string)
+	return name == KBSearchSDKName
+}
+
 // BuildByVersion 根据会话快照固定的工具版本构造 Eino 工具。
 func (r *Registry) BuildByVersion(
 	ctx context.Context, workspaceID, versionID string,
@@ -70,6 +90,9 @@ func (r *Registry) BuildByVersion(
 
 	// 两个 ID 与执行器来自同一次版本配置读取。
 	return built, domain.ToolIdentity{
-		ToolID: target.Tool.ID, VersionID: target.VersionID,
+		ToolID:          target.Tool.ID,
+		VersionID:       target.VersionID,
+		KBScoped:        isKBScopedTool(target.Config),
+		RequiresNetwork: sourceRequireNetwork(target.Config.SourceType),
 	}, nil
 }

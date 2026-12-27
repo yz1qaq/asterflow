@@ -1,0 +1,140 @@
+--- a/internal/platform/agent/service_test.go
++++ b/internal/platform/agent/service_test.go
+@@ -3,8 +3,10 @@
+ import (
+ 	"context"
+ 	"encoding/json"
+ 	"errors"
++	"os"
++	"reflect"
+ 	"strings"
+ 	"testing"
+
+ 	"github.com/google/uuid"
+@@ -245,4 +247,126 @@
+ 			t.Fatalf("max_steps=%d: want %d, snapshot=%s", tc.input, tc.want, raw)
+ 		}
+ 	}
+ }
++
++type attachSkills map[string]skill.Spec
++
++func (specs attachSkills) GetSpec(_ context.Context, id string) (*skill.Spec, error) {
++	spec, ok := specs[id]
++	if !ok {
++		return nil, skill.ErrSkillNotFound
++	}
++	return &spec, nil
++}
++
++func TestSnapshotSkillNameConflict(t *testing.T) {
++	first, second := uuid.NewString(), uuid.NewString()
++	s := NewService(nil, nil, nil)
++	s.ConfigureSkillResolver(attachSkills{
++		first:  {VersionID: first, Name: "refund", WorkspaceID: "shop", Status: "published", DisableModelInvocation: true},
++		second: {VersionID: second, Name: "refund", WorkspaceID: "shop", Status: "published"},
++	})
++	raw, err := s.buildSnapshot(t.Context(), "shop", "support", VersionInput{SkillVersionIDs: []string{first, second}})
++	if !errors.Is(err, ErrInvalidArgument) || !strings.Contains(err.Error(), "refund") {
++		t.Fatalf("two versions named refund must be rejected: snapshot=%s err=%v", raw, err)
++	}
++}
++
++func TestAttachSkillVersion(t *testing.T) {
++	ctx, pool := t.Context(), newAgentTestPool(t)
++	must := func(err error) {
++		t.Helper()
++		if err != nil {
++			t.Fatal(err)
++		}
++	}
++	migration, err := os.ReadFile("../../../migrations/000017_skills.up.sql")
++	must(err)
++	_, err = pool.Exec(ctx, string(migration))
++	must(err)
++	store := NewPostgresStore(pool)
++	skills := skill.NewService(skill.NewPostgresStore(store.q), nil)
++	svc := NewService(store, nil, nil)
++	svc.ConfigureSkillResolver(skills)
++	svc.ConfigureToolResolver(&snapshotResources{}) // 如果重选工具，替身会返回 order-v1。
++	create := func(workspace, name, extra string, publish bool) string {
++		t.Helper()
++		_, v, err := skills.CreateSkill(ctx, skill.CreateSkillRequest{
++			WorkspaceID: workspace, CreatedBy: "author",
++			SkillMD: "---\nname: " + name + "\ndescription: example\n" + extra + "---\nbody",
++		})
++		must(err)
++		if publish {
++			must(skills.Publish(ctx, v.ID))
++		}
++		return v.ID
++	}
++	order := create("shop", "order", "", true)
++	refund := create("shop", "refund", "allowed-tools: [get_order]\n", true)
++	a := &domain.Agent{ID: uuid.NewString(), WorkspaceID: "shop", Name: "support"}
++	limit := 42
++	snap := domain.AgentSnapshot{
++		ID: a.ID, SystemPrompt: "dev prompt", ModelProfileVersionID: uuid.NewString(),
++		GenerationConfig: domain.GenerationConfig{MaxOutputTokens: &limit},
++		ToolIDs:          []string{uuid.NewString()}, ToolVersionIDs: []string{uuid.NewString()},
++		SkillVersionIDs: []string{order}, NetworkPolicySet: true, AllowNetwork: false, MaxSteps: 4,
++	}
++	raw, err := json.Marshal(snap)
++	must(err)
++	v1 := &domain.AgentVersion{ID: uuid.NewString(), SnapshotJSON: string(raw)}
++	must(store.CreateAgentWithInitialVersion(ctx, a, v1))
++	// v2 的内容与 dev 不同，不能直接取版本号最大的记录。
++	_, err = svc.AppendVersion(ctx, "shop", a.ID, VersionInput{SystemPrompt: "different"}, "author")
++	must(err)
++	v3, err := svc.AttachSkillVersion(ctx, "shop", a.ID, strings.ToUpper(refund), "editor")
++	must(err)
++	if v3.Version != 3 || v3.AgentID != a.ID || v3.CreatedBy != "editor" || v3.ID == v1.ID {
++		t.Fatalf("unexpected new version: %+v", v3)
++	}
++	var got domain.AgentSnapshot
++	must(json.Unmarshal([]byte(v3.SnapshotJSON), &got))
++	snap.SkillVersionIDs = []string{order, refund}
++	if !reflect.DeepEqual(got, snap) {
++		t.Fatalf("snapshot changed beyond skills: got %+v, want %+v", got, snap)
++	}
++	old, err := svc.GetOwnedVersion(ctx, "shop", a.ID, v1.ID)
++	must(err)
++	if old.SnapshotJSON != string(raw) {
++		t.Fatal("old snapshot changed")
++	}
++	retry, err := svc.AttachSkillVersion(ctx, "shop", a.ID, refund, "another")
++	must(err)
++	if retry.ID != v3.ID {
++		t.Fatal("retry appended another version")
++	}
++	for _, tc := range []struct {
++		name, workspace, id string
++		target              error
++	}{
++		{"other workspace", "elsewhere", refund, ErrAgentNotFound},
++		{"other skill space", "shop", create("other", "remote", "", true), ErrInvalidArgument},
++		{"draft", "shop", create("shop", "draft", "", false), ErrInvalidArgument},
++		{"duplicate name", "shop", create("shop", "refund", "", true), ErrInvalidArgument},
++		{"denied network", "shop", create("shop", "track", "requires_network: true\n", true), ErrInvalidArgument},
++		{"missing tool", "shop", create("shop", "stock", "allowed-tools: [get_stock]\n", true), ErrInvalidArgument},
++		{"missing KB", "shop", create("shop", "returns", "allowed-kbs: [kb-1]\n", true), ErrInvalidArgument},
++		{"invalid id", "shop", " ", ErrInvalidArgument},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			if _, err := svc.AttachSkillVersion(ctx, tc.workspace, a.ID, tc.id, "editor"); !errors.Is(err, tc.target) {
++				t.Fatalf("got %v, want %v", err, tc.target)
++			}
++		})
++	}
++	svc.ConfigureToolResolver(nil)
++	if _, err := svc.AttachSkillVersion(ctx, "shop", a.ID, uuid.NewString(), "editor"); err == nil {
++		t.Fatal("expected missing tool resolver error")
++	}
++	dev, err := svc.GetEnvBinding(ctx, "shop", a.ID, "dev")
++	must(err)
++	versions, err := svc.ListVersions(ctx, "shop", a.ID)
++	must(err)
++	if dev.VersionID != v3.ID || len(versions) != 3 {
++		t.Fatalf("dev=%+v, versions=%d", dev, len(versions))
++	}
++}

@@ -1,12 +1,14 @@
 package v1
 
 import (
+	"cmp"
 	"errors"
 	"net/http"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
 	"github.com/yz1qaq/asterflow/internal/api/middleware"
+	"github.com/yz1qaq/asterflow/internal/domain"
 	"github.com/yz1qaq/asterflow/internal/platform/agent"
 	"github.com/yz1qaq/asterflow/internal/platform/conversation"
 	"github.com/yz1qaq/asterflow/internal/platform/prompt"
@@ -92,7 +94,46 @@ func (h *ConversationHandler) Get(c *gin.Context) {
 		writeConversationError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"conversation": found, "messages": messages})
+	c.JSON(http.StatusOK, gin.H{
+		"conversation": found,
+		"messages":     visibleConversationMessages(messages),
+	})
+}
+
+// visibleConversationMessages 仅过滤会话详情响应
+func visibleConversationMessages(messages []*domain.Message) []domain.Message {
+	visible := make([]domain.Message, 0, len(messages)) //返回给前端的消息
+	hidden := make(map[string]bool)                     //记录需要隐藏的工具调用ID
+
+	for _, msg := range messages {
+		if msg == nil {
+			continue
+		}
+		if msg.Role != "tool" {
+			clear(hidden)
+		} else if msg.ToolCallID != nil && hidden[*msg.ToolCallID] {
+			continue
+		}
+		view := *msg
+
+		if msg.Role == "assistant" && len(msg.ToolCalls) > 0 {
+			//另建切片,避免覆盖原消息中的调用和结果
+			view.ToolCalls = nil
+			for _, call := range msg.ToolCalls {
+				if call.Name == "skill" && call.ToolID == "" && call.ToolVersionID == "" {
+					hidden[cmp.Or(call.ProviderCallID, call.ID)] = true
+					continue
+				}
+				view.ToolCalls = append(view.ToolCalls, call)
+			}
+			if len(view.ToolCalls) == 0 && view.Content == "" {
+				continue
+			}
+		}
+		visible = append(visible, view)
+	}
+	return visible
+
 }
 
 func (h *ConversationHandler) Delete(c *gin.Context) {

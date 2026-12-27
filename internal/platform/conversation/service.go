@@ -10,12 +10,13 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/yz1qaq/asterflow/internal/domain"
+	"github.com/yz1qaq/asterflow/internal/runtime/engine"
 )
 
 var ErrInvalidArgument = errors.New("invalid conversation argument")
 
 type AgentVersionChecker interface {
-	GetOwnedVersion(ctx context.Context, workspaceID, agentID, versionID string) (*domain.AgentVersion, error)
+	GetRuntimeSnapshot(ctx context.Context, workspaceID, agentID, versionID string) (engine.AgentSnapshot, error)
 }
 
 // PromptResolver pins prompt-id references to concrete versions at conversation
@@ -71,16 +72,12 @@ func (s *Service) Create(ctx context.Context, req CreateConversationRequest) (*d
 	if s.agentsChecker == nil {
 		return nil, fmt.Errorf("agent resolver is not configured")
 	}
-	agentVersion, err := s.agentsChecker.GetOwnedVersion(ctx, workspaceID, agentID, versionID)
+	snapshot, err := s.agentsChecker.GetRuntimeSnapshot(ctx, workspaceID, agentID, versionID)
 	if err != nil {
 		return nil, err
 	}
 
-	var snapshot domain.AgentSnapshot
-	if err := json.Unmarshal([]byte(agentVersion.SnapshotJSON), &snapshot); err != nil {
-		return nil, fmt.Errorf("decode agent snapshot: %w", err)
-	}
-	runtime, err := s.resolveRuntimeConfig(ctx, workspaceID, snapshot, req.UserID)
+	runtime, err := s.resolveRuntimeConfig(ctx, workspaceID, snapshot.AgentSnapshot, req.UserID)
 	if err != nil {
 		return nil, err
 	}

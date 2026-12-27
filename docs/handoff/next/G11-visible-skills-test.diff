@@ -1,0 +1,74 @@
+--- a/internal/runtime/engine/adk_test.go
++++ b/internal/runtime/engine/adk_test.go
+@@ -15,6 +15,7 @@
+ 	"github.com/eino-contrib/jsonschema"
+ 	"github.com/yz1qaq/asterflow/internal/domain"
+ 	"github.com/yz1qaq/asterflow/internal/runtime/llm"
++	"github.com/yz1qaq/asterflow/internal/runtime/skillrunner"
+ )
+
+ type streamingGateway struct {
+@@ -523,3 +524,63 @@
+ 		t.Fatalf("changed original schema: %s %v", raw, err)
+ 	}
+ }
++
++func TestSkillBackendForTurn(t *testing.T) {
++	auto := skillrunner.Spec{Name: "logistics", Description: "track orders"}
++	manual := skillrunner.Spec{Name: "refund", DisableModelInvocation: true, Body: "refund v1"}
++	other := skillrunner.Spec{Name: "review", DisableModelInvocation: true}
++	specs := []skillrunner.Spec{manual, auto, other}
++	history := []*domain.Message{
++		{Role: "user", Content: "/refund order 123"},
++		{Role: "assistant", Content: "done"},
++	}
++	for _, tc := range []struct {
++		input, wantName string
++		wantList        []string
++	}{
++		{"/refund order 123", "refund", []string{"logistics", "refund"}},
++		{"/skill refund order 123", "refund", []string{"logistics", "refund"}},
++		{"track order 123", "", []string{"logistics"}},
++		{"/logistics", "logistics", []string{"logistics"}},
++		{"/unknown", "", []string{"logistics"}},
++	} {
++		messages, err := buildModelMessages(history, tc.input)
++		if err != nil {
++			t.Fatal(err)
++		}
++		messages = append(messages, nil, schema.AssistantMessage("/review", nil), schema.ToolMessage("/review", "t"))
++		name, backend := skillBackendForTurn(messages, specs)
++		if name != tc.wantName || backend == nil {
++			t.Fatalf("input %q: explicit %q, backend nil %t", tc.input, name, backend == nil)
++		}
++		list, err := backend.List(t.Context())
++		if err != nil || len(list) != len(tc.wantList) {
++			t.Fatalf("input %q: list %+v, err %v", tc.input, list, err)
++		}
++		for i, want := range tc.wantList {
++			if list[i].Name != want {
++				t.Fatalf("input %q: unexpected list %+v", tc.input, list)
++			}
++		}
++		if _, err := backend.Get(t.Context(), "review"); err == nil {
++			t.Fatal("unselected manual skill visible")
++		}
++		got, err := backend.Get(t.Context(), "refund")
++		if tc.wantName == "refund" {
++			if err != nil || got.Content != manual.Body {
++				t.Fatalf("manual skill %+v: %v", got, err)
++			}
++		} else if err == nil {
++			t.Fatalf("input %q: manual skill leaked", tc.input)
++		}
++	}
++	if name, backend := skillBackendForTurn(nil, []skillrunner.Spec{manual}); name != "" || backend != nil {
++		t.Fatal("empty catalog should skip middleware")
++	}
++	if name, backend := skillBackendForTurn([]*schema.Message{schema.UserMessage("/refund")}, nil); name != "" || backend != nil {
++		t.Fatal("unexpected backend for an empty snapshot")
++	}
++	if !specs[0].DisableModelInvocation || specs[0].Name != "refund" {
++		t.Fatal("snapshot mutated")
++	}
++}

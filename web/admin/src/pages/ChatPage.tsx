@@ -12,7 +12,7 @@ import {
 } from '@/api/conversations'
 import { getWorkspaceContext } from '@/api/iam'
 import { ChatComposer, readStringField } from '@/components/ChatComposer'
-import { ChatToolActivity, type LiveToolCall } from '@/components/ChatToolActivity'
+import { ChatRunActivity, type RunActivity } from '@/components/ChatRunActivity'
 import { ConversationMessages, timeLabel } from '@/components/ConversationMessages'
 import { isSessionValid, useAuthStore } from '@/store/authStore'
 
@@ -270,7 +270,7 @@ function ActiveChat({ workspaceID, userID, conversation, messages, agentName, ca
   onDone: () => Promise<void>
 }) {
   const [streaming, setStreaming] = useState('')
-  const [toolCalls, setToolCalls] = useState<LiveToolCall[]>([])
+  const [activity, setActivity] = useState<RunActivity[]>([])
   const timeline = useRef<HTMLDivElement>(null)
   const stickToBottom = useRef(true)
   const versions = useQuery({
@@ -283,20 +283,20 @@ function ActiveChat({ workspaceID, userID, conversation, messages, agentName, ca
   useEffect(() => {
     const view = timeline.current
     if (view && stickToBottom.current) view.scrollTop = view.scrollHeight
-  }, [messages, streaming])
+  }, [messages, streaming, activity])
 
   return <section className="chat-active" aria-label="当前会话">
     <header className="chat-thread-header">
       <Typography.Title level={4}>{agentName ?? '当前会话'}</Typography.Title>
       {version !== undefined && <Tag color="blue">v{version}</Tag>}
     </header>
-    <ChatToolActivity calls={toolCalls} />
+    <ChatRunActivity items={activity} />
     <div className="chat-timeline" ref={timeline} tabIndex={0} aria-label="会话消息"
       onScroll={event => {
         const view = event.currentTarget
         stickToBottom.current = view.scrollHeight - view.clientHeight - view.scrollTop < 48
       }}>
-      {messages.length === 0 && !streaming && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={canWrite ? '发送一条消息开始对话' : '暂无消息'} />}
+      {messages.length === 0 && !streaming && !activity.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={canWrite ? '发送一条消息开始对话' : '暂无消息'} />}
       <ConversationMessages messages={messages} />
       {streaming && <article className="chat-message">
         <Typography.Text strong>助手</Typography.Text>
@@ -304,6 +304,6 @@ function ActiveChat({ workspaceID, userID, conversation, messages, agentName, ca
       </article>}
     </div>
     {canWrite && <ChatComposer workspaceID={workspaceID} userID={userID} conversation={conversation}
-      firstTurn={messages.length === 0} onDone={onDone} onDraftChange={setStreaming} onToolsChange={setToolCalls} />}
+      firstTurn={messages.length === 0} onDone={onDone} onDraftChange={setStreaming} onActivityChange={setActivity} />}
   </section>
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/cloudwego/eino/schema"
 	"github.com/yz1qaq/asterflow/internal/domain"
 	"github.com/yz1qaq/asterflow/internal/runtime/llm"
+	"github.com/yz1qaq/asterflow/internal/runtime/skillrunner"
 )
 
 type PromptRenderer interface {
@@ -17,10 +18,15 @@ type PromptRenderer interface {
 	RenderByVersion(ctx context.Context, workspaceID, promptID, versionID string, vars map[string]any) (string, error)
 }
 
+type AuditRecorder interface {
+	RecordSkillTrigger(ctx context.Context, in domain.SkillTriggerInput)
+}
+
 type Executor struct {
 	promptRenderer PromptRenderer
 	models         llm.Gateway
 	toolBuilder    VersionedToolBuilder
+	audit          AuditRecorder
 }
 
 const maxHistoryMessages = 10
@@ -31,19 +37,34 @@ func NewExecutor(prompts PromptRenderer, models llm.Gateway) *Executor {
 	return &Executor{promptRenderer: prompts, models: models}
 }
 
+// WithAudit 在服务启动时注入审计服务，供后续每轮对话复用。
+func (e *Executor) WithAudit(recorder AuditRecorder) *Executor {
+	e.audit = recorder
+	return e
+}
+
+type AgentSnapshot struct {
+	domain.AgentSnapshot
+	Skills []skillrunner.Spec `json:"-"`
+}
+
 type RunInput struct {
-	AgentVersionID      string            `json:"-"`
-	ToolVersionIDs      []string          `json:"-"`
-	TurnRevision        int64             `json:"-"`
-	WorkspaceID         string            `json:"-"`
-	ConversationID      string            `json:"-"`
-	Classification      string            `json:"-"`
-	RuntimeConfigJSON   string            `json:"-"`
-	UserInput           string            `json:"-"`
-	Vars                map[string]any    `json:"-"`
-	History             []*domain.Message `json:"-"`
-	UserPromptID        string            `json:"-"`
-	UserPromptVersionID string            `json:"-"`
+	AgentVersionID      string             `json:"-"`
+	ToolVersionIDs      []string           `json:"-"`
+	KBIDs               []string           `json:"-"`
+	TurnRevision        int64              `json:"-"`
+	WorkspaceID         string             `json:"-"`
+	ConversationID      string             `json:"-"`
+	Classification      string             `json:"-"`
+	RuntimeConfigJSON   string             `json:"-"`
+	UserInput           string             `json:"-"`
+	Vars                map[string]any     `json:"-"`
+	History             []*domain.Message  `json:"-"`
+	UserPromptID        string             `json:"-"`
+	UserPromptVersionID string             `json:"-"`
+	Skills              []skillrunner.Spec `json:"-"`
+	AllowNetwork        bool               `json:"-"`
+	MaxSteps            int                `json:"-"`
 }
 
 type RunResult struct {
@@ -201,7 +222,10 @@ func (e *Executor) Run(ctx context.Context, in RunInput, emit Emitter) (*RunResu
 		}
 		return send(kind, data)
 	}
-	result, err := runADK(ctx, chatModel, system, messages, tools, sendToolEvent, func(text string) error {
+	policy := newKBToolPolicy(toolIdentities, in.KBIDs)
+	policy.allowNetwork = in.AllowNetwork
+
+	result, err := e.runADK(ctx, chatModel, system, messages, in, tools, policy, sendToolEvent, func(text string) error {
 		return send(EventModelDelta, ModelDelta{Content: text})
 	})
 	if err != nil {

@@ -1,0 +1,78 @@
+--- a/internal/runtime/engine/adk_test.go
++++ b/internal/runtime/engine/adk_test.go
+@@ -18,6 +18,7 @@
+ 	"github.com/cloudwego/eino/compose"
+ 	"github.com/cloudwego/eino/schema"
+ 	"github.com/eino-contrib/jsonschema"
++	"github.com/prometheus/client_golang/prometheus"
+ 	"github.com/yz1qaq/asterflow/internal/domain"
+ 	"github.com/yz1qaq/asterflow/internal/platform/tool"
+ 	"github.com/yz1qaq/asterflow/internal/runtime/llm"
+@@ -718,10 +719,32 @@
+ 	}
+ }
+
++// 从默认注册表读取指标。只比较单次执行的增量，避免依赖进程初值。
++func skillTriggerCount(t *testing.T) float64 {
++	t.Helper()
++	families, err := prometheus.DefaultGatherer.Gather()
++	if err != nil {
++		t.Fatal(err)
++	}
++	for _, family := range families {
++		if family.GetName() != "asterflow_skill_triggers_total" {
++			continue
++		}
++		if len(family.Metric) != 1 || family.Metric[0].Counter == nil || len(family.Metric[0].Label) != 0 {
++			t.Fatal("expected a single unlabelled skill counter")
++		}
++		return family.Metric[0].Counter.GetValue()
++	}
++	t.Fatal("skill counter missing from default registry")
++	return 0
++}
++
+ func TestADKSkillTriggerWriteFailure(t *testing.T) {
++	before := skillTriggerCount(t)
+ 	gw := &skillTestGateway{skill: "refund"}
+ 	in := RunInput{RuntimeConfigJSON: "{}", UserInput: "order", Skills: []skillrunner.Spec{{Name: "refund", Body: "pinned"}}}
+-	_, err := NewExecutor(nil, gw).Run(t.Context(), in, captureEvent(func(_ context.Context, e Event) error {
++	audit := &skillTriggerRecorder{}
++	_, err := NewExecutor(nil, gw).WithAudit(audit).Run(t.Context(), in, captureEvent(func(_ context.Context, e Event) error {
+ 		if e.Type == EventSkillTrigger {
+ 			return errors.New("disconnected client")
+ 		}
+@@ -729,6 +752,13 @@
+ 	}))
+ 	if err == nil || len(gw.requests) != 1 {
+ 		t.Fatalf("expected to stop on trigger failure, got %v after %d requests", err, len(gw.requests))
++	}
++	// 发送失败发生在计数之后、写入审计之前。
++	if len(audit.records) != 0 {
++		t.Fatalf("unexpected audit after client disconnect: %v", audit.records)
++	}
++	if delta := skillTriggerCount(t) - before; delta != 1 {
++		t.Fatalf("client disconnect: skill counter delta = %v, want 1", delta)
+ 	}
+ }
+
+@@ -833,9 +863,19 @@
+ 			}
+ 			audit := &skillTriggerRecorder{}
+ 			executor := NewExecutor(nil, gw).WithAudit(audit)
++			before := skillTriggerCount(t)
+ 			_, err := executor.Run(t.Context(), in, captureEvent(func(context.Context, Event) error { return nil }))
+ 			if err != nil {
+ 				t.Fatal(err)
++			}
++			wantDelta := 1.0
++			if tc.wantSource == "" {
++				wantDelta = 0
++			}
++			delta := skillTriggerCount(t) - before
++			t.Logf("skill counter delta = %v", delta)
++			if delta != wantDelta {
++				t.Fatalf("skill counter delta = %v, want %v", delta, wantDelta)
+ 			}
+ 			if tc.wantSource == "" {
+ 				if len(audit.records) != 0 {

@@ -1,6 +1,6 @@
 import { Space, Tag, Typography } from 'antd'
 import type { ConversationMessage } from '@/api/conversations'
-import { formatToolJSON } from '@/components/ChatToolActivity'
+import { formatToolJSON } from '@/components/ChatRunActivity'
 
 export const timeLabel = (value: string) =>
   Number.isNaN(Date.parse(value)) ? '—' : new Date(value).toLocaleString('zh-CN', { hour12: false })

@@ -12,8 +12,10 @@ import (
 	"github.com/yz1qaq/asterflow/internal/platform/agent"
 	"github.com/yz1qaq/asterflow/internal/platform/conversation"
 	"github.com/yz1qaq/asterflow/internal/platform/iam"
+	"github.com/yz1qaq/asterflow/internal/platform/kb"
 	"github.com/yz1qaq/asterflow/internal/platform/modelconfig"
 	"github.com/yz1qaq/asterflow/internal/platform/prompt"
+	"github.com/yz1qaq/asterflow/internal/platform/skill"
 	"github.com/yz1qaq/asterflow/internal/platform/tool"
 	"github.com/yz1qaq/asterflow/internal/runtime/tooling"
 )
@@ -50,6 +52,8 @@ type Services struct {
 	Conversation *conversation.Service
 	Tool         *tool.Service
 	ToolRegistry *tooling.Registry
+	KB           *kb.Service
+	Skill        *skill.Service
 }
 
 func NewRouter(
@@ -209,8 +213,29 @@ func NewRouter(
 	if len(extra) > 0 {
 		services = extra[0]
 	}
+	if services.Skill != nil {
+		skillHandler := v1.NewSkillHandler(services.Skill, services.Agent)
+		workspaceRoutes.POST("/skills", skillHandler.CreateSkill)
+		workspaceRoutes.GET("/skills", skillHandler.ListSkills)
+		workspaceRoutes.GET("/skills/:skill_id/versions", skillHandler.ListVersions)
+		workspaceRoutes.POST("/skills/:skill_id/versions", skillHandler.CreateVersion)
+		workspaceRoutes.POST("/skills/:skill_id/publish", skillHandler.Publish)
+		workspaceRoutes.POST("/skills/:skill_id/subscribe", skillHandler.Subscribe)
+	}
+	if services.KB != nil {
+		kbHandler := v1.NewKBHandler(services.KB)
+		workspaceRoutes.POST("/kbs", kbHandler.CreateKB)
+		workspaceRoutes.GET("/kbs", kbHandler.ListKBs)
+		workspaceRoutes.GET("/kbs/:kb_id/connectors", kbHandler.ListConnectors)
+		workspaceRoutes.GET("/kbs/:kb_id/documents", kbHandler.ListDocuments)
+		workspaceRoutes.GET("/kbs/:kb_id/jobs", kbHandler.ListIngestJobs)
+		workspaceRoutes.POST("/kbs/:kb_id/connectors/markdown/sync", kbHandler.SyncConnector)
+		workspaceRoutes.POST("/kbs/:kb_id/search", kbHandler.Search)
+
+	}
+
 	if services.Tool != nil {
-		toolHandler := v1.NewToolHandler(services.Tool, services.ToolRegistry)
+		toolHandler := v1.NewToolHandler(services.Tool, services.ToolRegistry, services.KB)
 		workspaceRoutes.GET("/tools", toolHandler.ListTools)
 		workspaceRoutes.GET("/tools/:tool_id/versions", toolHandler.ListToolVersions)
 		workspaceRoutes.POST("/tools", toolHandler.CreateTool)

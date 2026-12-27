@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Alert, App, Button, Dropdown, Empty, Form, Input, InputNumber, Modal, Popconfirm, Select, Skeleton, Space, Table, Tabs, Tag, Typography } from 'antd'
 import { PlusOutlined, ReloadOutlined } from '@ant-design/icons'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { ResourceBrowser, ResourceHeading } from '@/components/ResourceBrowser'
 import { VersionEnvironmentTags } from '@/components/VersionEnvironmentTags'
 import { Redirect, useLocation } from 'wouter'
 import { getWorkspaceContext, getWorkspaceSelectionError, isWorkspaceUnavailable } from '@/api/iam'
@@ -54,10 +55,10 @@ export function PromptsPage() {
   const [, navigate] = useLocation()
   if (!isSessionValid(session) || !session.user || !session.token) return <Redirect to="/login" />
   return <section aria-labelledby="prompts-heading">
-    <div className="page-heading"><Typography.Title level={2} id="prompts-heading">提示词管理</Typography.Title></div>
     {session.workspaceId ? <WorkspacePrompts key={`${session.token}:${session.user.id}:${session.workspaceId}`}
       scope={{ userID: session.user.id, token: session.token, workspaceID: session.workspaceId }} />
-      : <Empty description="请先选择工作空间"><Button type="primary" onClick={() => navigate('/workspaces')}>前往选择空间</Button></Empty>}
+      : <><ResourceHeading id="prompts-heading" title="提示词管理" />
+        <Empty description="请先选择工作空间"><Button type="primary" onClick={() => navigate('/workspaces')}>前往选择空间</Button></Empty></>}
   </section>
 }
 
@@ -105,18 +106,16 @@ function WorkspacePrompts({ scope }: { scope: Scope }) {
       throw error
     }
   }
-  if (access === 'checking' || !context.isFetchedAfterMount || context.isPending) return <div aria-label="正在确认空间权限"><Skeleton active /></div>
-  if (access === 'denied' || context.isError || context.data?.user_id !== userID) return <Alert role="alert" type="error" showIcon
-    message={context.isError ? getWorkspaceSelectionError(context.error) : '当前无法访问提示词，请重新确认空间权限'}
-    action={<Button onClick={() => void recheckAccess()}>重新确认</Button>} />
-  const role = context.data.workspace_role
-  const writable = canWritePrompts(role)
+  const checking = access === 'checking' || !context.isFetchedAfterMount || context.isPending
+  const role = !checking && access !== 'denied' && context.isSuccess && context.data.user_id === userID
+    ? context.data.workspace_role : undefined
   return <>
-    <div className="workspace-current model-workspace" aria-label="提示词管理当前空间"><Space wrap>
-      <Typography.Text strong>当前空间</Typography.Text><Typography.Text className="workspace-id" copyable>{workspaceID}</Typography.Text>
-      <Tag color="blue">空间角色：{role}</Tag>
-    </Space></div>
-    <PromptPanel key={role} scope={scope} writable={writable} request={request} />
+    <ResourceHeading id="prompts-heading" title="提示词管理" workspaceID={workspaceID} role={role} />
+    {checking ? <div aria-label="正在确认空间权限"><Skeleton active /></div>
+      : !role ? <Alert role="alert" type="error" showIcon
+        message={context.isError ? getWorkspaceSelectionError(context.error) : '当前无法访问提示词，请重新确认空间权限'}
+        action={<Button onClick={() => void recheckAccess()}>重新确认</Button>} />
+      : <PromptPanel key={role} scope={scope} writable={canWritePrompts(role)} request={request} />}
   </>
 }
 
@@ -135,7 +134,7 @@ function PromptPanel({ scope, writable, request }: PanelProps) {
   const { workspaceID } = scope
   const prompts = useQuery({ queryKey: promptsKey(scope), queryFn: ({ signal }) => request(signal, () => listPrompts(workspaceID, signal)),
     retry: false, refetchOnMount: 'always' })
-  const current = prompts.isSuccess ? prompts.data.find(prompt => prompt.id === selected) : undefined
+  const current = prompts.isSuccess ? (prompts.data.find(prompt => prompt.id === selected) ?? prompts.data[0]) : undefined
 
   function open(next: 'create' | Prompt) {
     form.resetFields()
@@ -179,24 +178,22 @@ function PromptPanel({ scope, writable, request }: PanelProps) {
   // After an access check remounts the panel, cached success is not a fresh list response.
   if (!prompts.isFetchedAfterMount) return <div aria-label="正在读取提示词"><Skeleton active /></div>
   return <>
-    <div className="model-section-heading"><Typography.Title level={3}>提示词</Typography.Title>
-      <Space wrap><Button icon={<ReloadOutlined />} loading={prompts.isFetching} onClick={() => void prompts.refetch()}>刷新提示词</Button>
-        {writable && <Button type="primary" icon={<PlusOutlined />} disabled={!prompts.isSuccess} onClick={() => open('create')}>新建提示词</Button>}</Space></div>
     {prompts.isError ? <Alert role="alert" type="error" showIcon message={getPromptError(prompts.error, 'read')}
       action={<Button onClick={() => void prompts.refetch()}>重试</Button>} />
-      : <Table<Prompt> rowKey="id" dataSource={prompts.data ?? []} loading={prompts.isFetching} scroll={{ x: 660 }}
-        pagination={{ pageSize: 8, hideOnSinglePage: true }} locale={{ emptyText: <Empty description="当前空间暂无提示词" /> }}
-        columns={[
-          { title: '名称 / ID', render: (_, row) => <Space direction="vertical" size={4}><Typography.Text strong>{row.name}</Typography.Text>
-            <Typography.Text className="workspace-id" copyable>{row.id}</Typography.Text></Space> },
-          { title: '分类', dataIndex: 'category', width: 160, ellipsis: true, render: (value: string) => value || '—' },
-          { title: '创建时间', dataIndex: 'created_at', width: 185, render: timeLabel },
-          { title: '操作', width: 120, render: (_, row) => <Button size="small" type={selected === row.id ? 'primary' : 'default'}
-            onClick={() => setSelected(row.id)} aria-label={`查看版本 ${row.name}`}>查看版本</Button> },
-        ]} />}
-    {current ? <PromptHistory key={current.id} scope={scope} prompt={current} writable={writable} request={request} onAppend={() => open(current)} />
-      : prompts.isSuccess && prompts.data.length > 0 && <Empty description="选择上方提示词，查看版本历史" />}
-    {writable && <Modal title={mode === 'create' ? '新建提示词' : `为“${mode?.name ?? ''}”追加版本`} open={mode !== null} forceRender
+      : <ResourceBrowser label="提示词" items={(prompts.data ?? []).map(prompt => ({
+        id: prompt.id, name: prompt.name, description: prompt.category || undefined,
+      }))} selectedId={current?.id} onSelect={setSelected} pageSize={8} emptyText="当前空间暂无提示词"
+        loading={prompts.isFetching}
+        actions={<Space size={4}>
+          <Button size="small" icon={<ReloadOutlined />} aria-label="刷新提示词" title="刷新提示词"
+            loading={prompts.isFetching} onClick={() => void prompts.refetch()} />
+          {writable && <Button size="small" type="primary" icon={<PlusOutlined />} aria-label="新建提示词"
+            disabled={!prompts.isSuccess} onClick={() => open('create')}>新建</Button>}
+        </Space>}>
+        {current && <PromptHistory key={current.id} scope={scope} prompt={current} writable={writable}
+          request={request} onAppend={() => open(current)} />}
+      </ResourceBrowser>}
+    {writable && <Modal title={mode === 'create' ? '新建提示词' : `为“${mode?.name ?? ''}”追加版本`} open={mode !== null} width={720} forceRender
       onCancel={close} onOk={() => form.submit()} okText={mode === 'create' ? '创建提示词与 v1' : '保存新版本'} cancelText="取消"
       confirmLoading={busy} cancelButtonProps={{ disabled: busy }} closable={!busy} keyboard={!busy} maskClosable={!busy}>
       {writeError && <Alert className="user-create-error" role="alert" type="error" showIcon message={writeError} />}
@@ -206,7 +203,7 @@ function PromptPanel({ scope, writable, request }: PanelProps) {
           <Form.Item name="category" label="分类（可选）"><Input /></Form.Item>
         </>}
         <Form.Item name="template" label="模板" rules={[{ required: true, message: '请输入模板' }]}
-          extra={'支持 Go 模板语法，例如 {{.order_id}}。'}><Input.TextArea rows={5} /></Form.Item>
+          extra={'支持 Go 模板语法，例如 {{.order_id}}。'}><Input.TextArea autoSize={{ minRows: 8, maxRows: 18 }} /></Form.Item>
         <Form.Item name="variables_schema" label="变量 Schema（可选）"
           extra={'留空使用 {}。例如 {"required":["order_id"]}。'}><Input.TextArea rows={3} /></Form.Item>
       </Form>
@@ -218,6 +215,7 @@ function PromptHistory({ scope, prompt, writable, request, onAppend }: PanelProp
   const { message } = App.useApp()
   const qc = useQueryClient()
   const [selectedVersion, setSelectedVersion] = useState<string | null>(null)
+  const [tab, setTab] = useState('preview')
   const [publishTarget, setPublishTarget] = useState<PromptVersion | null>(null)
   const [publishError, setPublishError] = useState('')
   const [publishing, setPublishing] = useState(false)
@@ -255,7 +253,10 @@ function PromptHistory({ scope, prompt, writable, request, onAppend }: PanelProp
   const envs = useQuery({ queryKey: envsKey(scope, prompt.id),
     queryFn: ({ signal }) => request(signal, () => listPromptEnvs(scope.workspaceID, prompt.id, signal)), retry: false, refetchOnMount: 'always' })
   if (!history.isFetchedAfterMount) return <div aria-label="正在读取版本"><Skeleton active /></div>
-  const version = history.isSuccess ? history.data.find(row => row.id === selectedVersion) : undefined
+  const versions = history.data ?? []
+  // 列表按版本升序返回。默认查看最新版，也允许固定查看旧版。
+  const version = history.isSuccess
+    ? (versions.find(row => row.id === selectedVersion) ?? versions[versions.length - 1]) : undefined
   const versionNumber = (id: string) => history.data?.find(row => row.id === id)?.version
 
   function openPublish(target: PromptVersion) {
@@ -292,7 +293,6 @@ function PromptHistory({ scope, prompt, writable, request, onAppend }: PanelProp
       if (!signal.aborted) setPublishing(false)
     }
   }
-  const versions = history.data ?? []
   const fromVer = diffFrom ?? versions[0]?.version
   const toVer = diffTo ?? versions[versions.length - 1]?.version
   async function showDiff() {
@@ -503,27 +503,55 @@ function PromptHistory({ scope, prompt, writable, request, onAppend }: PanelProp
   }
 
   return <section aria-labelledby="prompt-history-heading">
-    <div className="model-section-heading"><Typography.Title level={3} id="prompt-history-heading">{prompt.name}</Typography.Title>
+    <div className="model-section-heading"><div>
+      <Typography.Title level={3} id="prompt-history-heading">{prompt.name}</Typography.Title>
+      <Space size={[10, 2]} wrap className="resource-detail-meta">
+        {prompt.category && <Typography.Text type="secondary">{prompt.category}</Typography.Text>}
+        <Typography.Text className="workspace-id" type="secondary" title={prompt.id}
+          copyable={{ text: prompt.id }}>ID {prompt.id.slice(0, 8)}</Typography.Text>
+        <Typography.Text type="secondary">创建于 {timeLabel(prompt.created_at)}</Typography.Text>
+      </Space></div>
       <Space wrap><Button icon={<ReloadOutlined />} loading={history.isFetching || envs.isFetching}
         onClick={() => { void history.refetch(); void envs.refetch() }}>刷新</Button>
         {writable && <Button disabled={!history.isSuccess} onClick={onAppend}>追加版本</Button>}</Space></div>
-    <Tabs defaultActiveKey="versions" items={[
+    {envs.isError && (tab === 'versions' || tab === 'preview') && <Alert className="version-env-alert" role="alert"
+      type="warning" showIcon message="无法读取发布环境" action={<Button size="small" onClick={() => void envs.refetch()}>重试</Button>} />}
+    <Tabs activeKey={tab === 'compare' && versions.length < 2 ? 'preview' : tab} onChange={setTab} items={[
       {
-        key: 'versions', label: '版本',
+        key: 'preview', label: '模板预览',
+        children: history.isError ? <Alert role="alert" type="error" showIcon message={getPromptError(history.error, 'read')}
+          action={<Button onClick={() => void history.refetch()}>重试版本</Button>} />
+          : version ? <section aria-label={`v${version.version} 版本内容`}>
+            <Space className="prompt-preview-toolbar" size={[10, 4]} wrap>
+              <Select aria-label="预览版本" value={version.id} onChange={setSelectedVersion} style={{ minWidth: 96 }}
+                options={[...versions].reverse().map(row => ({ value: row.id, label: `v${row.version}` }))} />
+              {bindings.filter(binding => binding.version_id === version.id).map(binding =>
+                <Tag key={binding.env} className="version-env-tag" bordered={false}>{binding.env}</Tag>)}
+              <Typography.Text type="secondary">{timeLabel(version.created_at)}</Typography.Text>
+              {writable && <Button type="link" size="small" onClick={() => openPublish(version)}>发布此版本</Button>}
+            </Space>
+            <pre className="prompt-text" aria-label="模板">{version.template || '（空文本）'}</pre>
+            <details className="prompt-schema-disclosure">
+              <summary>变量 Schema</summary><pre className="prompt-text">{version.variables_schema}</pre>
+            </details>
+            {writable && <PromptPreview key={version.id} scope={scope} version={version} request={request} />}
+          </section> : <Empty description="此提示词暂无版本" />,
+      },
+      {
+        key: 'versions', label: '版本历史',
         children: <>
-          {envs.isError && <Alert className="version-env-alert" role="alert" type="warning" showIcon message="无法读取发布环境"
-            action={<Button size="small" onClick={() => void envs.refetch()}>重试</Button>} />}
           {history.isError ? <Alert role="alert" type="error" showIcon message={getPromptError(history.error, 'read')}
             action={<Button onClick={() => void history.refetch()}>重试版本</Button>} />
-            : <Table<PromptVersion> rowKey="id" dataSource={history.data ?? []} loading={history.isFetching} scroll={{ x: 660 }}
+            : <Table<PromptVersion> rowKey="id" dataSource={[...versions].reverse()} loading={history.isFetching} scroll={{ x: 520 }} size="small"
               pagination={{ pageSize: 8, hideOnSinglePage: true }} locale={{ emptyText: <Empty description="此提示词暂无版本" /> }}
               columns={[
                 { title: '版本 / ID', render: (_, row) => <Space direction="vertical" size={4}>
                   <VersionEnvironmentTags version={row.version} versionID={row.id} bindings={bindings} />
-                  <Typography.Text className="workspace-id" copyable>{row.id}</Typography.Text>
+                  <Typography.Text className="workspace-id" type="secondary" title={row.id}
+                    copyable={{ text: row.id }}>{row.id.slice(0, 8)}</Typography.Text>
                 </Space> },
-                { title: '创建时间', dataIndex: 'created_at', width: 185, render: timeLabel },
-                { title: '操作', width: 275, render: (_, row) => {
+                { title: '创建时间', dataIndex: 'created_at', width: 150, render: timeLabel },
+                { title: '操作', width: 210, render: (_, row) => {
                   const previous = versions.reduce<PromptVersion | undefined>(
                     (best, item) => item.version < row.version && (!best || item.version > best.version) ? item : best,
                     undefined,
@@ -531,7 +559,7 @@ function PromptHistory({ scope, prompt, writable, request, onAppend }: PanelProp
                   const boundEnvs = bindings.filter(binding => binding.version_id === row.id)
                   return <Space size="small" wrap>
                     <Button size="small" type={version?.id === row.id ? 'primary' : 'default'}
-                      onClick={() => setSelectedVersion(row.id)} aria-label={`查看 v${row.version} 内容`}>查看内容</Button>
+                      onClick={() => { setSelectedVersion(row.id); setTab('preview') }} aria-label={`查看 v${row.version} 内容`}>查看内容</Button>
                     {writable && <Button size="small" onClick={() => openPublish(row)}>发布</Button>}
                     {writable && previous && boundEnvs.length > 0 && <Dropdown trigger={['click']} menu={{
                       items: boundEnvs.map(binding => ({ key: binding.env, label: `${binding.env} → v${previous.version}` })),
@@ -544,34 +572,30 @@ function PromptHistory({ scope, prompt, writable, request, onAppend }: PanelProp
                   </Space>
                 } },
               ]} />}
-          {version && <section aria-label={`v${version.version} 版本内容`} className="prompt-detail">
-            <div className="model-section-heading"><Typography.Title level={4}>v{version.version} · 版本内容</Typography.Title></div>
-            <Typography.Text strong>模板</Typography.Text><pre className="prompt-text">{version.template || '（空文本）'}</pre>
-            <Typography.Text strong>变量 Schema</Typography.Text><pre className="prompt-text">{version.variables_schema}</pre>
-            {writable && <PromptPreview key={version.id} scope={scope} version={version} request={request} />}
-          </section>}
-          {versions.length >= 2 && <section aria-label="版本对比" className="prompt-detail">
-            <div className="model-section-heading"><Typography.Title level={4}>版本对比</Typography.Title></div>
-            <Space wrap align="end">
-              <Space direction="vertical" size={2}><Typography.Text>起始版本</Typography.Text>
-                <Select aria-label="起始版本" style={{ minWidth: 110 }} value={fromVer}
-                  onChange={value => { setDiffFrom(value); setDiffResult(null); setDiffError('') }}
-                  options={versions.map(row => ({ value: row.version, label: `v${row.version}` }))} /></Space>
-              <Space direction="vertical" size={2}><Typography.Text>目标版本</Typography.Text>
-                <Select aria-label="目标版本" style={{ minWidth: 110 }} value={toVer}
-                  onChange={value => { setDiffTo(value); setDiffResult(null); setDiffError('') }}
-                  options={versions.map(row => ({ value: row.version, label: `v${row.version}` }))} /></Space>
-              <Button type="primary" loading={diffBusy} onClick={() => void showDiff()}>查看差异</Button>
-            </Space>
-            {diffError && <Alert role="alert" type="error" showIcon message={diffError} />}
-            {diffResult && <div role="status" aria-label={`v${diffResult.from} 到 v${diffResult.to} 差异`}>
-              <pre className="prompt-diff">{diffResult.text.split('\n')
-                .filter((line, index, lines) => line !== '' || index < lines.length - 1)
-                .map((line, index) => <span key={index} className={diffLineClass(line)}>{line}{'\n'}</span>)}</pre>
-            </div>}
-          </section>}
         </>,
       },
+      ...(versions.length >= 2 ? [{
+        key: 'compare', label: '版本对比',
+        children: <section aria-label="版本对比">
+          <Space wrap align="end">
+            <Space direction="vertical" size={2}><Typography.Text>起始版本</Typography.Text>
+              <Select aria-label="起始版本" style={{ minWidth: 110 }} value={fromVer}
+                onChange={value => { setDiffFrom(value); setDiffResult(null); setDiffError('') }}
+                options={versions.map(row => ({ value: row.version, label: `v${row.version}` }))} /></Space>
+            <Space direction="vertical" size={2}><Typography.Text>目标版本</Typography.Text>
+              <Select aria-label="目标版本" style={{ minWidth: 110 }} value={toVer}
+                onChange={value => { setDiffTo(value); setDiffResult(null); setDiffError('') }}
+                options={versions.map(row => ({ value: row.version, label: `v${row.version}` }))} /></Space>
+            <Button type="primary" loading={diffBusy} onClick={() => void showDiff()}>查看差异</Button>
+          </Space>
+          {diffError && <Alert role="alert" type="error" showIcon message={diffError} />}
+          {diffResult && <div role="status" aria-label={`v${diffResult.from} 到 v${diffResult.to} 差异`}>
+            <pre className="prompt-diff">{diffResult.text.split('\n')
+              .filter((line, index, lines) => line !== '' || index < lines.length - 1)
+              .map((line, index) => <span key={index} className={diffLineClass(line)}>{line}{'\n'}</span>)}</pre>
+          </div>}
+        </section>,
+      }] : []),
       {
         key: 'env-events', label: '发布记录',
         children: <EnvEventTimeline scope={scope} promptID={prompt.id} request={request} versionNumber={versionNumber} />,
@@ -739,10 +763,10 @@ function PromptPreview({ scope, version, request }: { scope: Scope; version: Pro
   }
 
   return <Form<{ vars: string }> layout="vertical" initialValues={{ vars: '{}' }} onFinish={preview} onValuesChange={clearResult} disabled={busy}>
-    <Form.Item name="vars" label="预览变量" extra={'输入 JSON 对象，例如 {"order_id":"ORD-1001"}。预览只渲染当前版本，不会发布。'}>
+    <Form.Item name="vars" label="预览变量" extra={'JSON 对象，例如 {"order_id":"ORD-1001"}。'}>
       <Input.TextArea rows={3} />
     </Form.Item>
-    <Form.Item><Button htmlType="submit" loading={busy}>渲染预览 v{version.version}</Button></Form.Item>
+    <Form.Item><Button type="primary" htmlType="submit" loading={busy}>渲染预览 v{version.version}</Button></Form.Item>
     {errorText && <Alert role="alert" type="error" showIcon message={errorText} />}
     {rendered !== null && <div role="status"><Typography.Text strong>预览结果</Typography.Text>
       <pre className="prompt-text">{rendered || '（空文本）'}</pre></div>}

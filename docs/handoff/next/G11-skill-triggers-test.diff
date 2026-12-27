@@ -1,0 +1,72 @@
+--- a/cmd/migrate/skill_test.go
++++ b/cmd/migrate/skill_test.go
+@@ -107,3 +107,69 @@
+ 		t.Fatalf("rollback and duplicate insert left %d subscriptions", got)
+ 	}
+ }
++
++func TestSkillTriggerMigration(t *testing.T) {
++	db := newMigrationDB(t)
++	t.Setenv("ASTERFLOW_DATABASE_URL", db.url)
++	dir := migrationFiles(t, filepath.Join("..", ".."),
++		"000009_agents", "000010_conversations", "000019_skill_triggers")
++	migrate := func(args ...string) {
++		t.Helper()
++		if err := run(append([]string{"-path", dir}, args...)); err != nil {
++			t.Fatal(err)
++		}
++	}
++	migrate("-up")
++	agent, version, conv := uuid.New(), uuid.New(), uuid.New()
++	db.exec(t, "INSERT INTO agents (id, workspace_id, name) VALUES ($1, 'shop', 'support')", agent)
++	db.exec(t, "INSERT INTO agent_versions (id, agent_id, version) VALUES ($1, $2, 1)", version, agent)
++	db.exec(t, `INSERT INTO conversations (id, workspace_id, agent_id, agent_version_id, user_id)
++		VALUES ($1, 'shop', $2, $3, 'member')`, conv, agent, version)
++
++	// 同一会话可以先由用户点名，之后再由模型自主触发同一版本。
++	q := pgstore.New(db.conn)
++	skillVersion := uuid.New()
++	for _, source := range []string{"user", "model"} {
++		err := q.InsertSkillTrigger(db.ctx, pgstore.InsertSkillTriggerParams{
++			ID: uuid.New(), WorkspaceID: "shop", ConversationID: conv,
++			SkillVersionID: skillVersion, SkillName: "refund", Source: source,
++		})
++		if err != nil {
++			t.Fatal(err)
++		}
++		var n int
++		err = db.conn.QueryRow(db.ctx, `SELECT count(*) FROM skill_triggers
++			WHERE workspace_id = 'shop' AND conversation_id = $1 AND skill_version_id = $2
++			AND skill_name = 'refund' AND source = $3 AND success AND triggered_at IS NOT NULL`,
++			conv, skillVersion, source).Scan(&n)
++		if err != nil || n != 1 {
++			t.Fatalf("trigger %s: count=%d err=%v", source, n, err)
++		}
++	}
++
++	// 即使绕过 Go 直接写入，数据库也应拒绝缺失的技能版本。
++	const insert = "INSERT INTO skill_triggers (id, workspace_id, conversation_id, skill_version_id, source) VALUES ($1, 'shop', $2, $3, $4)"
++	db.wantCode(t, "23502", insert, uuid.New(), conv, nil, "user")
++	db.wantCode(t, "23514", insert, uuid.New(), conv, skillVersion, "other")
++	db.wantCode(t, "23503", insert, uuid.New(), uuid.New(), skillVersion, "user")
++
++	db.exec(t, "INSERT INTO skill_triggers (id, workspace_id, conversation_id, skill_version_id) VALUES ($1, 'shop', $2, $3)", uuid.New(), conv, skillVersion)
++	if db.count(t, "SELECT count(*) FROM skill_triggers WHERE skill_name = '' AND source = 'model' AND success") != 1 {
++		t.Fatal("missing default trigger source or status")
++	}
++	if db.count(t, "SELECT count(*) FROM skill_triggers") != 3 {
++		t.Fatal("expected exactly three successful trigger inserts")
++	}
++	db.exec(t, "DELETE FROM conversations WHERE id = $1", conv)
++	if db.count(t, "SELECT count(*) FROM skill_triggers") != 0 {
++		t.Fatal("deleting a conversation must remove its triggers")
++	}
++	migrate("-down", "1")
++	if db.count(t, "SELECT count(*) FROM pg_tables WHERE schemaname = current_schema() AND tablename = 'skill_triggers'") != 0 {
++		t.Fatal("rollback left skill_triggers")
++	}
++	migrate("-up")
++	if db.count(t, "SELECT count(*) FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'skill_triggers_workspace_created'") != 1 {
++		t.Fatal("reapplying must recreate the workspace index")
++	}
++}

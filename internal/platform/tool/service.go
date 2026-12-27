@@ -349,3 +349,20 @@ func (s *Service) ResolvePublishedToolVersionID(ctx context.Context, workspaceID
 	}
 	return s.store.GetToolLatestPublishedVersionID(ctx, toolID)
 }
+
+func (s *Service) ToolExistsByName(ctx context.Context, workspaceID, name string) (bool, error) {
+	tools, err := s.store.ListTools(ctx, workspaceID)
+	if err != nil {
+		return false, err
+	}
+	for _, t := range tools {
+		if t.Name == name {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (s *Service) GetToolMeta(ctx context.Context, toolID string) (*domain.Tool, error) {
+	return s.store.GetTool(ctx, toolID)
+}

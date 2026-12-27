@@ -25,11 +25,7 @@ type ChatTurnRequest struct {
 	UserPromptVersionID string         `json:"user_prompt_version_id"`
 }
 
-func (s *Service) RunTurn(
-	ctx context.Context,
-	req ChatTurnRequest,
-	emit engine.Emitter,
-) (_ *domain.Message, err error) {
+func (s *Service) RunTurn(ctx context.Context, req ChatTurnRequest, emit engine.Emitter) (_ *domain.Message, err error) {
 	events := &turnEmitter{next: emit}
 	defer func() {
 		if err != nil {
@@ -96,7 +92,13 @@ func (s *Service) RunTurn(
 		)
 	}
 
-	snapshot, err := s.loadAgentSnapshot(turnCtx, conv)
+	if s.agentsChecker == nil {
+		return nil, fmt.Errorf("agent resolver is not configured")
+	}
+	// 每轮都会按会话固定的agent版本恢复知识库和技能
+	snapshot, err := s.agentsChecker.GetRuntimeSnapshot(
+		turnCtx, conv.WorkspaceID, conv.AgentID, conv.AgentVersionID,
+	)
 	if cause := context.Cause(turnCtx); cause != nil {
 		return nil, cause
 	}
@@ -116,6 +118,7 @@ func (s *Service) RunTurn(
 	result, err := s.engine.Run(turnCtx, engine.RunInput{
 		AgentVersionID:      conv.AgentVersionID,
 		ToolVersionIDs:      snapshot.ToolVersionIDs,
+		KBIDs:               snapshot.KBIDs,
 		TurnRevision:        revision,
 		WorkspaceID:         workspaceID,
 		ConversationID:      conv.ID,
@@ -126,6 +129,9 @@ func (s *Service) RunTurn(
 		History:             history,
 		UserPromptID:        userPromptID,
 		UserPromptVersionID: requestedVersion,
+		Skills:              snapshot.Skills,
+		AllowNetwork:        snapshot.AllowNetwork,
+		MaxSteps:            snapshot.MaxSteps,
 	}, events)
 	if cause := context.Cause(turnCtx); cause != nil {
 		return nil, cause
@@ -198,25 +204,4 @@ func (s *Service) RunTurn(
 	}
 
 	return assistantMessage, nil
-}
-
-func (s *Service) loadAgentSnapshot(
-	ctx context.Context, conv *domain.Conversation,
-) (domain.AgentSnapshot, error) {
-	var snapshot domain.AgentSnapshot
-	if s.agentsChecker == nil {
-		return snapshot, fmt.Errorf("agent resolver is not configured")
-	}
-
-	// 同时核对工作空间、Agent 和会话保存的 Agent 版本。
-	version, err := s.agentsChecker.GetOwnedVersion(
-		ctx, conv.WorkspaceID, conv.AgentID, conv.AgentVersionID,
-	)
-	if err != nil {
-		return snapshot, err
-	}
-	if err := json.Unmarshal([]byte(version.SnapshotJSON), &snapshot); err != nil {
-		return snapshot, fmt.Errorf("decode agent snapshot: %w", err)
-	}
-	return snapshot, nil
 }

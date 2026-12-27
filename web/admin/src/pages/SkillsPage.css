@@ -1,0 +1,13 @@
+.skill-edit-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 24px; }
+.skill-edit-grid textarea { font-family: ui-monospace, monospace; font-size: 13px; }
+.skill-preview-label { margin-bottom: 8px; }
+.skill-preview { height: 350px; overflow: auto; padding: 16px 20px; border: 1px solid #dce1e8; border-radius: 6px; overflow-wrap: anywhere; line-height: 1.65; }
+.skill-preview > :first-child { margin-top: 0; }
+.skill-preview pre { overflow-x: auto; }
+.skill-version-grid { display: grid; grid-template-columns: minmax(220px, 1fr) minmax(0, 2fr); gap: 24px; }
+.skill-version-grid h4 { margin: 0 0 10px; }
+.skill-version-grid pre, .skill-version-grid article { max-height: 28rem; overflow: auto; }
+.skill-version-grid article { overflow-wrap: anywhere; line-height: 1.65; }
+.skill-version-grid article > :first-child { margin-top: 0; }
+.skill-version-actions { display: flex; gap: 8px; margin-bottom: 16px; }
+.skill-publish-error { margin-bottom: 16px; overflow-wrap: anywhere; }

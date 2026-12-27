@@ -1,0 +1,60 @@
+--- a/cmd/migrate/skill_test.go
++++ b/cmd/migrate/skill_test.go
+@@ -6,7 +6,9 @@
+
+ 	"github.com/google/uuid"
+ 	"github.com/jackc/pgx/v5"
++	"github.com/yz1qaq/asterflow/internal/domain"
+ 	pgstore "github.com/yz1qaq/asterflow/internal/infrastructure/postgres/sqlc"
++	"github.com/yz1qaq/asterflow/internal/platform/audit"
+ )
+
+ func TestSkillTablesMigration(t *testing.T) {
+@@ -127,18 +129,20 @@
+ 		VALUES ($1, 'shop', $2, $3, 'member')`, conv, agent, version)
+
+ 	// 同一会话可以先由用户点名，之后再由模型自主触发同一版本。
+-	q := pgstore.New(db.conn)
++	store := audit.NewPostgresStore(pgstore.New(db.conn))
+ 	skillVersion := uuid.New()
++	trigger := domain.SkillTriggerInput{
++		WorkspaceID: "shop", ConversationID: conv.String(),
++		SkillVersionID: skillVersion.String(), SkillName: "refund",
++	}
++
+ 	for _, source := range []string{"user", "model"} {
+-		err := q.InsertSkillTrigger(db.ctx, pgstore.InsertSkillTriggerParams{
+-			ID: uuid.New(), WorkspaceID: "shop", ConversationID: conv,
+-			SkillVersionID: skillVersion, SkillName: "refund", Source: source,
+-		})
+-		if err != nil {
++		trigger.Source = source
++		if err := store.InsertSkillTrigger(db.ctx, trigger); err != nil {
+ 			t.Fatal(err)
+ 		}
+ 		var n int
+-		err = db.conn.QueryRow(db.ctx, `SELECT count(*) FROM skill_triggers
++		err := db.conn.QueryRow(db.ctx, `SELECT count(*) FROM skill_triggers
+ 			WHERE workspace_id = 'shop' AND conversation_id = $1 AND skill_version_id = $2
+ 			AND skill_name = 'refund' AND source = $3 AND success AND triggered_at IS NOT NULL`,
+ 			conv, skillVersion, source).Scan(&n)
+@@ -153,6 +157,19 @@
+ 	db.wantCode(t, "23514", insert, uuid.New(), conv, skillVersion, "other")
+ 	db.wantCode(t, "23503", insert, uuid.New(), uuid.New(), skillVersion, "user")
+
++	// 无效输入不能写入新记录；数据库错误也要返回给上层。
++	for _, bad := range []struct{ conv, version, source string }{
++		{"bad", skillVersion.String(), "user"},
++		{conv.String(), "", "user"},
++		{conv.String(), "bad", "model"},
++		{conv.String(), skillVersion.String(), "other"},
++	} {
++		invalid := trigger
++		invalid.ConversationID, invalid.SkillVersionID, invalid.Source = bad.conv, bad.version, bad.source
++		if err := store.InsertSkillTrigger(db.ctx, invalid); err == nil {
++			t.Fatalf("invalid trigger accepted: %+v", bad)
++		}
++	}
+ 	db.exec(t, "INSERT INTO skill_triggers (id, workspace_id, conversation_id, skill_version_id) VALUES ($1, 'shop', $2, $3)", uuid.New(), conv, skillVersion)
+ 	if db.count(t, "SELECT count(*) FROM skill_triggers WHERE skill_name = '' AND source = 'model' AND success") != 1 {
+ 		t.Fatal("missing default trigger source or status")

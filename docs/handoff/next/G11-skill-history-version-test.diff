@@ -1,0 +1,18 @@
+--- a/internal/api/v1/chat_test.go
++++ b/internal/api/v1/chat_test.go
+@@ -73,5 +73,15 @@
+ 	}
+ 	if len(raw[0].ToolCalls) != 2 || raw[0].ToolCalls[0].Result != "internal" {
+ 		t.Fatal("filter mutated the original messages")
+ 	}
++
++	// 历史里即使只有版本 ID，同名的业务工具仍要可见。
++	business.ToolID, business.ToolVersionID = "", "version-only"
++	history := []*domain.Message{
++		{Role: "assistant", ToolCalls: []domain.ToolCall{business}},
++		{Role: "tool", ToolCallID: &key, Content: "business output"},
++	}
++	if result := visibleConversationMessages(history); len(result) != 2 || len(result[0].ToolCalls) != 1 || result[1].Content != "business output" {
++		t.Fatal("a skill-named tool with a version ID must stay visible")
++	}
+ }

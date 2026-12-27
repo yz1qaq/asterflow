@@ -8,7 +8,7 @@ ENG-001/002/003已合并；G01（PR #10）、G02（PR #12）、G03（PR #14）�
 | FR-02 | MOD-PROMPT | EP-04 | G04 | 核心迁移、Store、模板编译、Service/HTTP、环境指针与发布/回滚、diff、实验/灰度（含稳定分桶、完成/回滚）、操作事件、Redis 跨进程失效、React 三 tab 均已交付并通过隔离 PG+Redis、双进程与桌面验收；待整组 PR |
 | FR-03 | MOD-MODEL | EP-03 | G03、G06、G15 | G03 已由 PR #14 合并（Squash b85be38）；模型账户、部署计价、方案版本、环境绑定与 Web 已完成；Gateway 路由/额度在 G06/G15 |
 | FR-04 | MOD-TOOL | EP-06 | G07、G08、G09 | 未实现 |
-| FR-05 | MOD-SKILL | EP-08 | G11 | 未实现 |
+| FR-05 | MOD-SKILL | EP-08 | G11 | 技能解析、版本/发布/订阅、L1/L2、工具/KB/联网策略和桌面联调通过[本地验收](../delivery/G11-VERIFICATION.md) |
 | FR-06 | MOD-KB | EP-07 | G10 | 未实现 |
 | FR-07 | MOD-AGENT | EP-05 | G05、G06、G07 | 未实现 |
 | FR-08 | MOD-APPROVAL | EP-09 | G12 | 未实现 |

@@ -26,6 +26,10 @@ type Config struct {
 	SandboxRunnerURL     string
 	SandboxRunnerToken   string
 	SandboxRunnerTimeout time.Duration
+
+	KBMarkdownAllowedRoots                                       []string
+	EmbedderKind, EmbedderModel, EmbedderBaseURL, EmbedderAPIKey string
+	EmbedderDim                                                  int
 }
 
 func Load() (Config, error) {
@@ -118,6 +122,34 @@ func Load() (Config, error) {
 		)
 	}
 
+	// PG 迁移固定 vector(1536)，服务和 Worker 使用同一组配置。
+	embedKind := strings.TrimSpace(os.Getenv("ASTERFLOW_EMBEDDER_KIND"))
+	if embedKind == "" {
+		embedKind = "local"
+	}
+	if embedKind != "local" && embedKind != "openai" {
+		return Config{}, fmt.Errorf("invalid ASTERFLOW_EMBEDDER_KIND")
+	}
+	embedDim := 1536
+	if raw := os.Getenv("ASTERFLOW_EMBEDDER_DIM"); raw != "" {
+		if n, err := strconv.Atoi(raw); err != nil || n != embedDim {
+			return Config{}, fmt.Errorf("ASTERFLOW_EMBEDDER_DIM must match pgvector dimension 1536")
+		}
+	}
+	embedModel := strings.TrimSpace(os.Getenv("ASTERFLOW_EMBEDDER_MODEL"))
+	if embedModel == "" {
+		embedModel = "text-embedding-3-small"
+	}
+	embedURL := strings.TrimSpace(os.Getenv("ASTERFLOW_EMBEDDER_BASE_URL"))
+	embedKey := strings.TrimSpace(os.Getenv("ASTERFLOW_EMBEDDER_API_KEY"))
+	if embedKind == "openai" && (embedURL == "" || embedKey == "") {
+		return Config{}, fmt.Errorf("openai embedder requires ASTERFLOW_EMBEDDER_BASE_URL and ASTERFLOW_EMBEDDER_API_KEY")
+	}
+	rawRoots := os.Getenv("ASTERFLOW_KB_MARKDOWN_ALLOWED_ROOTS")
+	if rawRoots == "" {
+		rawRoots = "projects"
+	}
+
 	// Runner 限制脚本执行时间，平台额外等待容器清理和结果传输。
 	const runnerGrace = 30 * time.Second
 	executionTimeout := 30 * time.Second
@@ -130,17 +162,30 @@ func Load() (Config, error) {
 	}
 
 	return Config{
-		HTTPAddr:              addr,
-		DatabaseURL:           databaseURL,
-		JWTSecretKey:          jwtSecretKey,
-		CredentialSecretKey:   credentialSecretKey,
-		AutoseedAdmin:         autoseedAdmin,
-		AutoseedAdminEmail:    adminEmail,
-		AutoseedAdminPassword: adminPassword,
-		RedisURL:              redisURL,
-		ToolAllowedHosts:      os.Getenv("ASTERFLOW_TOOL_ALLOWED_HOSTS"),
-		SandboxRunnerURL:      runnerURL,
-		SandboxRunnerToken:    runnerToken,
-		SandboxRunnerTimeout:  executionTimeout + runnerGrace,
+		EmbedderKind: embedKind, EmbedderModel: embedModel, EmbedderBaseURL: embedURL, EmbedderAPIKey: embedKey, EmbedderDim: embedDim,
+		HTTPAddr:               addr,
+		DatabaseURL:            databaseURL,
+		JWTSecretKey:           jwtSecretKey,
+		CredentialSecretKey:    credentialSecretKey,
+		AutoseedAdmin:          autoseedAdmin,
+		AutoseedAdminEmail:     adminEmail,
+		AutoseedAdminPassword:  adminPassword,
+		RedisURL:               redisURL,
+		ToolAllowedHosts:       os.Getenv("ASTERFLOW_TOOL_ALLOWED_HOSTS"),
+		SandboxRunnerURL:       runnerURL,
+		SandboxRunnerToken:     runnerToken,
+		KBMarkdownAllowedRoots: splitList(rawRoots),
+		SandboxRunnerTimeout:   executionTimeout + runnerGrace,
 	}, nil
+}
+
+// splitList 将逗号分隔的配置拆成列表，忽略空项并保留顺序。
+func splitList(value string) []string {
+	var items []string
+	for _, part := range strings.Split(value, ",") {
+		if item := strings.TrimSpace(part); item != "" {
+			items = append(items, item)
+		}
+	}
+	return items
 }

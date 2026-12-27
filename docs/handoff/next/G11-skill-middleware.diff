@@ -1,0 +1,202 @@
+--- a/internal/runtime/engine/events.go
++++ b/internal/runtime/engine/events.go
+@@ -15,6 +15,7 @@
+ 	EventModelDelta     EventType = "model_delta"
+ 	EventToolCall       EventType = "tool_call"
+ 	EventToolResult     EventType = "tool_result"
++	EventSkillTrigger   EventType = "skill_trigger"
+
+ 	EventRunCompleted EventType = "run_completed"
+ 	EventRunFailed    EventType = "run_failed"
+--- a/internal/runtime/engine/skills.go
++++ b/internal/runtime/engine/skills.go
+@@ -1,6 +1,11 @@
+ package engine
+
+ import (
++	"context"
++	"fmt"
++
++	"github.com/cloudwego/eino/adk"
++	einoskill "github.com/cloudwego/eino/adk/middlewares/skill"
+ 	"github.com/cloudwego/eino/schema"
+ 	"github.com/yz1qaq/asterflow/internal/runtime/skillrunner"
+ )
+@@ -43,3 +48,47 @@
+
+ 	return explicit, skillrunner.NewBackend(visible)
+ }
++
++// configureSkills 把本轮技能目录挂到 Eino Agent，返回是否注册了 skill 工具。
++func configureSkills(
++	ctx context.Context, config *adk.ChatModelAgentConfig,
++	messages []*schema.Message, in RunInput, send func(EventType, any) error,
++) (bool, error) {
++	explicit, backend := skillBackendForTurn(messages, in.Skills)
++	if backend == nil {
++		return false, nil
++	}
++
++	// 点名只影响本轮指令，正文留给工具调用时再返回。
++	if explicit != "" {
++		config.Instruction += fmt.Sprintf(
++			"\n\n用户已显式选择 Skill %q。先调用 skill 工具加载该 Skill，再处理用户请求。", explicit,
++		)
++	}
++
++	handler, err := einoskill.NewMiddleware(ctx, &einoskill.Config{
++		Backend:    backend,
++		UseChinese: true,
++		BuildContent: func(_ context.Context, loaded einoskill.Skill, _ string) (string, error) {
++			// Eino 的 Skill 没有平台权限字段，按名称取回固定版本的声明。
++			spec, ok := skillrunner.Find(in.Skills, loaded.Name)
++			if !ok {
++				return "", fmt.Errorf("skill %q is not part of the pinned agent version", loaded.Name)
++			}
++			if spec.RequiresNetwork && !in.AllowNetwork {
++				return fmt.Sprintf("技能 %q 需要网络访问，当前 Agent 版本未授权网络。", spec.Name), nil
++			}
++
++			// 客户端只收到技能名，模型通过工具结果收到正文。
++			if err := send(EventSkillTrigger, map[string]string{"name": spec.Name}); err != nil {
++				return "", fmt.Errorf("%w: %w", errSkillTrigger, err)
++			}
++			return skillrunner.L2Message(spec), nil
++		},
++	})
++	if err != nil {
++		return false, fmt.Errorf("create skill middleware: %w", err)
++	}
++	config.Handlers = append(config.Handlers, handler)
++	return true, nil
++}
+--- a/internal/runtime/engine/tool_events.go
++++ b/internal/runtime/engine/tool_events.go
+@@ -2,6 +2,7 @@
+
+ import (
+ 	"context"
++	"errors"
+ 	"sync"
+ 	"time"
+
+@@ -10,11 +11,14 @@
+ 	"github.com/cloudwego/eino/schema"
+ )
+
++var errSkillTrigger = errors.New("emit skill trigger")
++
+ type toolBatchGuard struct {
+ 	*adk.BaseChatModelAgentMiddleware
+-	policy kbToolPolicy
+-	mu     sync.RWMutex
+-	denied map[string]string
++	policy       kbToolPolicy
++	skillEnabled bool
++	mu           sync.RWMutex
++	denied       map[string]string
+ }
+
+ // AfterModelRewriteState 在执行任何工具之前拿到完整的助手消息，包括流式拼接后的参数。
+@@ -49,6 +53,22 @@
+ 	return compose.ToolMiddleware{
+ 		Invokable: func(next compose.InvokableToolEndpoint) compose.InvokableToolEndpoint {
+ 			return func(ctx context.Context, input *compose.ToolInput) (*compose.ToolOutput, error) {
++				// 内置 skill 有自己的触发事件，不把技能正文当业务工具结果广播。
++				if batch.skillEnabled && input.Name == "skill" {
++					if reason := batch.denial(input.CallID, input.Name, input.Arguments); reason != "" {
++						return &compose.ToolOutput{Result: reason}, nil
++					}
++					output, err := next(ctx, input)
++					if err != nil {
++						_, interrupted := compose.IsInterruptRerunError(err)
++						if interrupted || ctx.Err() != nil || errors.Is(err, errSkillTrigger) {
++							return nil, err
++						}
++						return &compose.ToolOutput{Result: "error: skill unavailable"}, nil
++					}
++					return output, nil
++				}
++
+ 				// 先通知客户端，再执行工具。
+ 				if err := send(EventToolCall, ToolCallEvent{
+ 					CallID: input.CallID, Name: input.Name, Arguments: input.Arguments,
+--- a/internal/runtime/engine/executor.go
++++ b/internal/runtime/engine/executor.go
+@@ -211,7 +211,7 @@
+ 		return send(kind, data)
+ 	}
+ 	policy := newKBToolPolicy(toolIdentities, in.KBIDs)
+-	result, err := runADK(ctx, chatModel, system, messages, tools, policy, sendToolEvent, func(text string) error {
++	result, err := runADK(ctx, chatModel, system, messages, in, tools, policy, sendToolEvent, func(text string) error {
+ 		return send(EventModelDelta, ModelDelta{Content: text})
+ 	})
+ 	if err != nil {
+--- a/internal/runtime/engine/adk.go
++++ b/internal/runtime/engine/adk.go
+@@ -129,7 +129,8 @@
+
+ func runADK(
+ 	ctx context.Context, chatModel model.BaseChatModel, system string, messages []*schema.Message,
+-	tools []einotool.BaseTool, policy kbToolPolicy, sendToolEvent func(EventType, any) error, onDelta func(string) error,
++	in RunInput, tools []einotool.BaseTool, policy kbToolPolicy,
++	sendToolEvent func(EventType, any) error, onDelta func(string) error,
+ ) (*RunResult, error) {
+ 	ctx, cancel := context.WithCancel(ctx)
+ 	defer cancel()
+@@ -138,15 +139,25 @@
+ 		Name: "asterflow", Description: "AsterFlow conversation agent",
+ 		Instruction: system, Model: chatModel, MaxIterations: 6,
+ 	}
+-	if len(tools) > 0 {
++	hasSkills, err := configureSkills(ctx, config, messages, in, sendToolEvent)
++	if err != nil {
++		return nil, err
++	}
++	if _, exists := policy.tools["skill"]; hasSkills && exists {
++		return nil, fmt.Errorf("duplicate tool name %q", "skill")
++	}
++
++	// Eino 在 BeforeAgent 中追加内置工具，不能只看传入的普通工具。
++	hasTools := len(tools) > 0 || hasSkills
++	if hasTools {
+ 		// 沿用 Final 的顺序执行，以及补齐缺失工具结果的中间件。
+ 		patch, err := patchtoolcalls.New(ctx, nil)
+ 		if err != nil {
+ 			return nil, fmt.Errorf("create tool-call patch middleware: %w", err)
+ 		}
+ 		// 拒绝表只属于本次 Run，避免同时聊天的会话共享范围。
+-		batch := &toolBatchGuard{policy: policy}
+-		config.Handlers = []adk.ChatModelAgentMiddleware{patch, batch}
++		batch := &toolBatchGuard{policy: policy, skillEnabled: hasSkills}
++		config.Handlers = append(config.Handlers, patch, batch)
+ 		config.ToolsConfig = adk.ToolsConfig{ToolsNodeConfig: compose.ToolsNodeConfig{
+ 			Tools: tools, ExecuteSequentially: true,
+ 			ToolCallMiddlewares: []compose.ToolMiddleware{toolEventMiddleware(sendToolEvent, batch)},
+@@ -207,7 +218,7 @@
+ 		var chunks []*schema.Message
+ 		var hasCalls, modelFinished bool
+ 		err := consumeADKMessage(event.Output.MessageOutput, func(message *schema.Message) error {
+-			if len(tools) > 0 && message != nil {
++			if hasTools && message != nil {
+ 				chunks = append(chunks, message)
+ 			}
+ 			if message == nil || message.Role != schema.Assistant {
+@@ -225,7 +236,7 @@
+ 				result.Usage.CompletionTokens += meta.Usage.CompletionTokens
+ 				result.Usage.TotalTokens += meta.Usage.TotalTokens
+ 			}
+-			if len(tools) == 0 && message.Content != "" {
++			if !hasTools && message.Content != "" {
+ 				return onDelta(message.Content)
+ 			}
+ 			return nil
+@@ -247,7 +258,7 @@
+ 		if modelFinished && !hasCalls {
+ 			answerFinished = true
+ 			result.Content = text.String()
+-			if len(tools) > 0 && result.Content != "" {
++			if hasTools && result.Content != "" {
+ 				if err := onDelta(result.Content); err != nil {
+ 					return nil, err
+ 				}

@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -49,7 +50,7 @@ func TestLoad(t *testing.T) {
 			}
 			got, err := Load()
 			if tc.wantErr {
-				if err == nil || got != (Config{}) {
+				if err == nil || !reflect.DeepEqual(got, Config{}) {
 					t.Fatalf("want error and zero config, got %#v, %v", got, err)
 				}
 				return
@@ -95,7 +96,7 @@ func TestLoadDatabaseURL(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), "ASTERFLOW_DATABASE_URL") {
 					t.Fatalf("want missing database configuration error, got %v", err)
 				}
-				if cfg != (Config{}) {
+				if !reflect.DeepEqual(cfg, Config{}) {
 					t.Fatal("configuration error returned a partial config")
 				}
 				return
@@ -139,7 +140,7 @@ func TestLoadAuthConfiguration(t *testing.T) {
 			}
 			cfg, err := Load()
 			if tc.wantErr {
-				if err == nil || cfg != (Config{}) {
+				if err == nil || !reflect.DeepEqual(cfg, Config{}) {
 					t.Fatal("invalid auth configuration accepted")
 				}
 				if tc.key != "" && strings.TrimSpace(tc.key) != "" && strings.Contains(err.Error(), tc.key) {
@@ -184,7 +185,7 @@ func TestLoadCredentialSecretKey(t *testing.T) {
 			}
 			got, err := Load()
 			if tc.wantErr {
-				if err == nil || got != (Config{}) || !strings.Contains(err.Error(), "ASTERFLOW_CREDENTIAL_SECRET_KEY") {
+				if err == nil || !reflect.DeepEqual(got, Config{}) || !strings.Contains(err.Error(), "ASTERFLOW_CREDENTIAL_SECRET_KEY") {
 					t.Fatal("invalid credential secret was accepted")
 				}
 				if strings.TrimSpace(tc.value) != "" && strings.Contains(err.Error(), tc.value) {
@@ -226,7 +227,7 @@ func TestLoadSandboxRunner(t *testing.T) {
 	}
 	for _, value := range []string{"bad", "0s", "-1s", "9223372036854775807ns"} {
 		t.Setenv("ASTERFLOW_SANDBOX_TIMEOUT", value)
-		if cfg, err := Load(); err == nil || cfg != (Config{}) {
+		if cfg, err := Load(); err == nil || !reflect.DeepEqual(cfg, Config{}) {
 			t.Fatalf("accepted invalid timeout %q", value)
 		}
 	}
@@ -234,8 +235,32 @@ func TestLoadSandboxRunner(t *testing.T) {
 	for _, token := range []string{"", "short-fixture", strings.Repeat(" ", 32), strings.Repeat("x", 31) + " "} {
 		t.Setenv("ASTERFLOW_SANDBOX_RUNNER_TOKEN", token)
 		cfg, err := Load()
-		if err == nil || cfg != (Config{}) || (token != "" && strings.Contains(err.Error(), token)) {
+		if err == nil || !reflect.DeepEqual(cfg, Config{}) || (token != "" && strings.Contains(err.Error(), token)) {
 			t.Fatal("runner token validation or redaction failed")
 		}
+	}
+}
+
+func TestLoadKnowledgeBaseEmbedding(t *testing.T) {
+	setRunnerEnvironment(t)
+	t.Setenv("ASTERFLOW_DATABASE_URL", "postgres://unit@127.0.0.1:1/unit")
+	t.Setenv("ASTERFLOW_JWT_SECRET_KEY", strings.Repeat("j", 32))
+	t.Setenv("ASTERFLOW_CREDENTIAL_SECRET_KEY", strings.Repeat("c", 32))
+	t.Setenv("ASTERFLOW_EMBEDDER_KIND", "local")
+	t.Setenv("ASTERFLOW_EMBEDDER_DIM", "768")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "ASTERFLOW_EMBEDDER_DIM") {
+		t.Fatalf("wrong index dimension: %v", err)
+	}
+	t.Setenv("ASTERFLOW_EMBEDDER_DIM", "1536")
+	t.Setenv("ASTERFLOW_EMBEDDER_KIND", "openai")
+	t.Setenv("ASTERFLOW_EMBEDDER_BASE_URL", "http://127.0.0.1:1/v1")
+	t.Setenv("ASTERFLOW_EMBEDDER_API_KEY", "")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "ASTERFLOW_EMBEDDER_API_KEY") {
+		t.Fatalf("missing key: %v", err)
+	}
+	t.Setenv("ASTERFLOW_EMBEDDER_API_KEY", "fixture")
+	cfg, err := Load()
+	if err != nil || cfg.EmbedderDim != 1536 || cfg.EmbedderKind != "openai" {
+		t.Fatalf("configured embedder: %v", err)
 	}
 }

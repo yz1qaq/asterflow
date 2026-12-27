@@ -20,6 +20,7 @@ var (
 	ErrAgentVersionNotFound  = errors.New("agent version not found")
 	ErrAgentEnvNotBound      = errors.New("agent environment is not bound")
 	ErrAgentConversationBusy = errors.New("agent has a running conversation")
+	ErrAgentDevChanged       = errors.New("agent dev version changed")
 )
 
 type PostgresStore struct {
@@ -164,10 +165,17 @@ func (s *PostgresStore) CreateAgentWithInitialVersion(
 	return nil
 }
 
-// AppendAgentVersion locks the parent agent and assigns the next version number.
+// AppendAgentVersion 只追加版本，保留当前环境指针。
 func (s *PostgresStore) AppendAgentVersion(
-	ctx context.Context, workspaceID string, v *domain.AgentVersion,
+	ctx context.Context,
+	workspaceID string,
+	v *domain.AgentVersion,
 ) error {
+	return s.appendAgentVersion(ctx, workspaceID, v, nil)
+}
+
+func (s *PostgresStore) appendAgentVersion(
+	ctx context.Context, workspaceID string, v *domain.AgentVersion, baseID *uuid.UUID) error {
 	if v == nil {
 		return fmt.Errorf("agent version is required")
 	}
@@ -198,6 +206,26 @@ func (s *PostgresStore) AppendAgentVersion(
 		}
 		return fmt.Errorf("lock agent: %w", err)
 	}
+
+	//拿到agent行锁后再核对dev
+	if baseID != nil {
+		current, err := q.GetAgentEnv(ctx, pgstore.GetAgentEnvParams{
+			AgentID:     agentID,
+			WorkspaceID: workspaceID,
+			Env:         "dev",
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrAgentEnvNotBound
+		}
+		if err != nil {
+			return fmt.Errorf("get dev binding: %w", err)
+		}
+		if current.VersionID != *baseID {
+			return ErrAgentDevChanged
+		}
+
+	}
+
 	if err := lockSnapshotPromptVersions(ctx, q, workspaceID, v.SnapshotJSON); err != nil {
 		return err
 	}
@@ -215,6 +243,18 @@ func (s *PostgresStore) AppendAgentVersion(
 	if err != nil {
 		return fmt.Errorf("create agent version: %w", err)
 	}
+
+	//同一个事务切换dev
+	if baseID != nil {
+		if _, err := q.UpsertAgentEnv(ctx, pgstore.UpsertAgentEnvParams{
+			AgentID:   agentID,
+			Env:       "dev",
+			VersionID: row.ID,
+		}); err != nil {
+			return fmt.Errorf("bind new dev version: %w", err)
+		}
+	}
+
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit agent version: %w", err)
 	}
@@ -437,4 +477,19 @@ func (s *PostgresStore) ListAgentEnvs(
 		bindings = append(bindings, agentEnvFromRow(row))
 	}
 	return bindings, nil
+}
+
+// AppendAgentVersionAndBindDev 根据指定的 dev 版本
+// 追加新版本，并同时切换 dev。
+func (s *PostgresStore) AppendAgentVersionAndBindDev(
+	ctx context.Context,
+	workspaceID, baseVersionID string,
+	v *domain.AgentVersion,
+) error {
+	baseID, err := uuid.Parse(baseVersionID)
+	if err != nil {
+		return fmt.Errorf("parse base agent version id: %w", err)
+	}
+
+	return s.appendAgentVersion(ctx, workspaceID, v, &baseID)
 }

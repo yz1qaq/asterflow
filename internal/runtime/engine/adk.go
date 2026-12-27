@@ -13,6 +13,7 @@ import (
 	einotool "github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/compose"
 	"github.com/cloudwego/eino/schema"
+	"github.com/yz1qaq/asterflow/internal/domain"
 	"github.com/yz1qaq/asterflow/internal/runtime/llm"
 )
 
@@ -127,27 +128,41 @@ func setModelResponseMeta(message *schema.Message, name string, usage llm.Usage)
 
 var errModelStart = errors.New("start model stream")
 
-func runADK(
+func (e *Executor) runADK(
 	ctx context.Context, chatModel model.BaseChatModel, system string, messages []*schema.Message,
-	tools []einotool.BaseTool, sendToolEvent func(EventType, any) error, onDelta func(string) error,
+	in RunInput, tools []einotool.BaseTool, policy kbToolPolicy, sendToolEvent func(EventType, any) error, onDelta func(string) error,
 ) (*RunResult, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	config := &adk.ChatModelAgentConfig{
 		Name: "asterflow", Description: "AsterFlow conversation agent",
-		Instruction: system, Model: chatModel, MaxIterations: 6,
+		Instruction: system, Model: chatModel, MaxIterations: domain.EffectiveMaxSteps(in.MaxSteps),
 	}
-	if len(tools) > 0 {
-		// 沿用 Final 的顺序执行，以及补齐缺失工具结果的中间件。
+
+	//每次run独立建立,技能回调和模型中间件共享一个batch
+	batch := &toolBatchGuard{policy: policy}
+	hasSkills, err := e.configureSkills(ctx, config, messages, in, batch, sendToolEvent)
+	if err != nil {
+		return nil, err
+	}
+	//避免业务工具和eino内置的skill工具重名
+	if _, exists := policy.tools["skill"]; hasSkills && exists {
+		return nil, fmt.Errorf("duplicate tool name %q", "skill")
+	}
+	//eino会额外注册内置技能工具
+	hasTools := len(tools) > 0 || hasSkills
+	if hasTools {
 		patch, err := patchtoolcalls.New(ctx, nil)
 		if err != nil {
 			return nil, fmt.Errorf("create tool-call patch middleware: %w", err)
 		}
-		config.Handlers = []adk.ChatModelAgentMiddleware{patch}
+		// 拒绝表只属于本次 Run，避免同时聊天的会话共享范围。
+		batch.skillEnabled = hasSkills
+		config.Handlers = append(config.Handlers, patch, batch)
 		config.ToolsConfig = adk.ToolsConfig{ToolsNodeConfig: compose.ToolsNodeConfig{
 			Tools: tools, ExecuteSequentially: true,
-			ToolCallMiddlewares: []compose.ToolMiddleware{toolEventMiddleware(sendToolEvent)},
+			ToolCallMiddlewares: []compose.ToolMiddleware{toolEventMiddleware(sendToolEvent, batch)},
 			UnknownToolsHandler: func(toolCtx context.Context, name, args string) (string, error) {
 				// 未知工具走 Eino 的回退路径，从上下文取原来的调用 ID。
 				callID := compose.GetToolCallID(toolCtx)
@@ -156,13 +171,17 @@ func runADK(
 				}); err != nil {
 					return "", err
 				}
-				// 用同一个 ID 标记失败，供实时界面和历史记录配对。
+				// 未知工具绕过执行中间件，但仍使用同一批的拒绝原因。
+				output := fmt.Sprintf("error: tool %q is not available", name)
+				messageText := "工具不在本轮可用列表中"
+				if reason := batch.denial(callID, name, args); reason != "" {
+					output, messageText = reason, reason
+				}
 				if err := sendToolEvent(EventToolResult, ToolResultEvent{
-					CallID: callID, Name: name, Status: "error", Error: "工具不在本轮可用列表中",
+					CallID: callID, Name: name, Status: "error", Error: messageText,
 				}); err != nil {
 					return "", err
 				}
-				output := fmt.Sprintf("error: tool %q is not available", name)
 				// 回退函数绕过 ADK 的工具事件包装，显式发送消息供既有入库逻辑收集。
 				message := schema.ToolMessage(output, callID, schema.WithToolName(name))
 				if err := adk.SendEvent(toolCtx, adk.EventFromMessage(message, nil, schema.Tool, name)); err != nil {
@@ -201,7 +220,7 @@ func runADK(
 		var chunks []*schema.Message
 		var hasCalls, modelFinished bool
 		err := consumeADKMessage(event.Output.MessageOutput, func(message *schema.Message) error {
-			if len(tools) > 0 && message != nil {
+			if hasTools && message != nil {
 				chunks = append(chunks, message)
 			}
 			if message == nil || message.Role != schema.Assistant {
@@ -219,7 +238,7 @@ func runADK(
 				result.Usage.CompletionTokens += meta.Usage.CompletionTokens
 				result.Usage.TotalTokens += meta.Usage.TotalTokens
 			}
-			if len(tools) == 0 && message.Content != "" {
+			if !hasTools && message.Content != "" {
 				return onDelta(message.Content)
 			}
 			return nil
@@ -241,7 +260,7 @@ func runADK(
 		if modelFinished && !hasCalls {
 			answerFinished = true
 			result.Content = text.String()
-			if len(tools) > 0 && result.Content != "" {
+			if hasTools && result.Content != "" {
 				if err := onDelta(result.Content); err != nil {
 					return nil, err
 				}

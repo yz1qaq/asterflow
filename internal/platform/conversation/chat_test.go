@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"reflect"
 	"strconv"
 	"strings"
@@ -15,8 +16,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/yz1qaq/asterflow/internal/domain"
+	pg "github.com/yz1qaq/asterflow/internal/infrastructure/postgres/sqlc"
 	"github.com/yz1qaq/asterflow/internal/platform/agent"
+	"github.com/yz1qaq/asterflow/internal/platform/audit"
 	"github.com/yz1qaq/asterflow/internal/platform/prompt"
+	"github.com/yz1qaq/asterflow/internal/platform/skill"
 	"github.com/yz1qaq/asterflow/internal/runtime/engine"
 	"github.com/yz1qaq/asterflow/internal/runtime/llm"
 )
@@ -49,20 +53,29 @@ func (f fakeRunner) Run(_ context.Context, _ engine.RunInput, emit engine.Emitte
 	return f.result, nil
 }
 
+type testKBOwners map[string]string
+
+func (owners testKBOwners) KBExists(_ context.Context, workspaceID, kbID string) (bool, error) {
+	return owners[kbID] == workspaceID, nil
+}
+
 func TestConversationRunTurn(t *testing.T) {
 	pool := newConversationTestPool(t)
 	ctx := context.Background()
 	agents := agent.NewPostgresStore(pool)
 	a := &domain.Agent{ID: uuid.NewString(), WorkspaceID: "space-a", Name: "Support"}
 	toolV1, toolV2 := uuid.NewString(), uuid.NewString()
+	kbV1, kbV2 := uuid.NewString(), uuid.NewString()
 	v1 := &domain.AgentVersion{
 		ID: uuid.NewString(), CreatedBy: "owner",
-		SnapshotJSON: `{"system_prompt":"hi","model_profile_version_id":"m1","tool_version_ids":["` + toolV1 + `"]}`,
+		SnapshotJSON: `{"system_prompt":"hi","model_profile_version_id":"m1","tool_version_ids":["` + toolV1 + `"],"kb_ids":["` + kbV1 + `"]}`,
 	}
 	if err := agents.CreateAgentWithInitialVersion(ctx, a, v1); err != nil {
 		t.Fatal(err)
 	}
 	agentSvc := agent.NewService(agents, nil, nil)
+	owners := testKBOwners{kbV1: a.WorkspaceID, kbV2: a.WorkspaceID}
+	agentSvc.ConfigureKBResolver(owners)
 	store := NewPostgresStore(pool)
 	conv := &domain.Conversation{ID: uuid.NewString(), WorkspaceID: "space-a", AgentID: a.ID, AgentVersionID: v1.ID, UserID: "user-1"}
 	if err := store.CreateConversation(ctx, conv); err != nil {
@@ -71,7 +84,7 @@ func TestConversationRunTurn(t *testing.T) {
 
 	v2 := &domain.AgentVersion{
 		ID: uuid.NewString(), AgentID: a.ID, CreatedBy: "owner",
-		SnapshotJSON: `{"tool_version_ids":["` + toolV2 + `"]}`,
+		SnapshotJSON: `{"tool_version_ids":["` + toolV2 + `"],"kb_ids":["` + kbV2 + `"]}`,
 	}
 	if err := agents.AppendAgentVersion(ctx, a.WorkspaceID, v2); err != nil {
 		t.Fatal(err)
@@ -81,7 +94,12 @@ func TestConversationRunTurn(t *testing.T) {
 	}
 
 	replyRunner := fakeRunner{result: &engine.RunResult{Content: "hello", Model: "m", Usage: llm.Usage{TotalTokens: 3}, NextSeq: 1}}
+	runCalls := 0
 	runner := chatRunnerFunc(func(ctx context.Context, in engine.RunInput, emit engine.Emitter) (*engine.RunResult, error) {
+		runCalls++
+		if !reflect.DeepEqual(in.KBIDs, []string{kbV1}) {
+			t.Fatalf("runner got KB IDs %v, want pinned version scope %s", in.KBIDs, kbV1)
+		}
 		if in.AgentVersionID != v1.ID || !reflect.DeepEqual(in.ToolVersionIDs, []string{toolV1}) {
 			t.Fatalf("runner got Agent version %s and tool versions %v", in.AgentVersionID, in.ToolVersionIDs)
 		}
@@ -103,9 +121,16 @@ func TestConversationRunTurn(t *testing.T) {
 	if got, err := store.GetConversation(ctx, "space-a", conv.ID); err != nil || got.Status != "active" {
 		t.Fatalf("conversation = %+v, %v", got, err)
 	}
+	// 旧版本仍存在，但当前空间已失去这个库；本轮必须在调用引擎前结束。
+	delete(owners, kbV1)
+	_, err = svc.RunTurn(ctx, ChatTurnRequest{WorkspaceID: a.WorkspaceID, UserID: conv.UserID, ConversationID: conv.ID, Input: "again"}, &captureEmitter{})
+	if !errors.Is(err, agent.ErrKBNotVisible) || runCalls != 1 {
+		t.Fatalf("inaccessible KB: error=%v, runner calls=%d", err, runCalls)
+	}
+	owners[kbV1] = a.WorkspaceID
 	probeToken, _, err := store.ClaimTurn(ctx, "space-a", conv.ID, 30)
 	if err != nil {
-		t.Fatalf("lease must be released after commit: %v", err)
+		t.Fatalf("lease must be released after scope check failure: %v", err)
 	}
 	if err := store.ReleaseTurn(ctx, "space-a", conv.ID, probeToken, "active"); err != nil {
 		t.Fatal(err)
@@ -663,4 +688,165 @@ func TestRunTurnPersistsToolTranscriptAndRelationalCall(t *testing.T) {
 		id != versionID || failure != "工具执行失败" || latency != 7 {
 		t.Fatalf("unexpected relational row: %s %s %s %s %d (%v)", rawArgs, rawResult, id, failure, latency, err)
 	}
+}
+
+// 技能调用由测试模型发起，加载、审计与会话保存使用真实实现。
+type pinnedSkillGateway struct {
+	llm.Gateway
+	calls int
+}
+
+func (g *pinnedSkillGateway) Stream(_ context.Context, _, _ string, req llm.GenerateRequest) (llm.Stream, error) {
+	g.calls++
+	if g.calls%2 == 0 {
+		last := req.Messages[len(req.Messages)-1]
+		if last.Role != "tool" || !strings.Contains(last.Content, "pinned-v1-body") {
+			return nil, errors.New("expected pinned v1 skill before answering")
+		}
+		return historyReplyStream{}, nil
+	}
+	return pinnedSkillStream{}, nil
+}
+
+type pinnedSkillStream struct{}
+
+func (pinnedSkillStream) Recv(context.Context) (*llm.StreamChunk, error) {
+	idx := 0
+	return &llm.StreamChunk{Done: true, ToolCalls: []llm.ToolCall{{
+		Index: &idx, ID: uuid.NewString(), Type: "function",
+		Function: schema.FunctionCall{Name: "skill", Arguments: `{"skill":"refund"}`},
+	}}}, nil
+}
+
+func (pinnedSkillStream) Close() error { return nil }
+
+func TestRunTurnPinnedSkills(t *testing.T) {
+	ctx := t.Context()
+	pool := newConversationTestPool(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"000017_skills.up.sql", "000018_skill_subscription_unique.up.sql", "000019_skill_triggers.up.sql"} {
+		sql, err := os.ReadFile("../../../migrations/" + name)
+		must(err)
+		_, err = pool.Exec(ctx, string(sql))
+		must(err)
+	}
+	skills := skill.NewService(skill.NewPostgresStore(pg.New(pool)), nil)
+	sk, one, err := skills.CreateSkill(ctx, skill.CreateSkillRequest{WorkspaceID: "shop", CreatedBy: "u", SkillMD: "---\nname: refund\ndescription: order\n---\npinned-v1-body"})
+	must(err)
+	must(skills.Publish(ctx, one.ID))
+	two, err := skills.CreateVersion(ctx, sk.ID, "shop", "---\nname: refund\ndescription: order\n---\nnew-v2-body", "u")
+	must(err)
+	must(skills.Publish(ctx, two.ID))
+	agents := agent.NewPostgresStore(pool)
+	svc := agent.NewService(agents, nil, nil)
+	svc.ConfigureSkillResolver(skills)
+	no := false
+	a, v, err := svc.CreateAgent(ctx, agent.CreateAgentRequest{WorkspaceID: "shop", Name: "support", CreatedBy: "u", VersionInput: agent.VersionInput{SkillVersionIDs: []string{one.ID}, AllowNetwork: &no, MaxSteps: 3}})
+	must(err)
+	calls := 0
+	runner := chatRunnerFunc(func(ctx context.Context, in engine.RunInput, emit engine.Emitter) (*engine.RunResult, error) {
+		calls++
+		if in.MaxSteps != 3 {
+			t.Fatalf("pinned v1 max_steps = %d, want 3", in.MaxSteps)
+		}
+		if in.AgentVersionID != v.ID || in.AllowNetwork || len(in.Skills) != 1 || in.Skills[0].Body != "pinned-v1-body" || in.Skills[0].VersionID != one.ID {
+			t.Fatalf("wrong pinned agent %q, network %t, skills %d", in.AgentVersionID, in.AllowNetwork, len(in.Skills))
+		}
+		return &engine.RunResult{Content: "hello", NextSeq: 1}, nil
+	})
+	c := NewService(NewPostgresStore(pool), svc, nil, runner)
+	conv, err := c.Create(ctx, CreateConversationRequest{WorkspaceID: "shop", UserID: "u", AgentID: a.ID, AgentVersionID: v.ID})
+	must(err)
+	v2, err := svc.AppendVersion(ctx, "shop", a.ID, agent.VersionInput{SkillVersionIDs: []string{two.ID}}, "u")
+	must(err)
+	must(svc.Promote(ctx, "shop", a.ID, "dev", v2.ID))
+	must(skills.Subscribe(ctx, sk.ID, two.ID, a.ID))
+	request := ChatTurnRequest{WorkspaceID: "shop", ConversationID: conv.ID, UserID: "u", Input: "hi"}
+	_, err = c.RunTurn(ctx, request, &captureEmitter{})
+	must(err)
+	if calls != 1 {
+		t.Fatal(calls)
+	}
+	// dev 已切到 v2，但这段会话仍然固定 v1。
+	executor := engine.NewExecutor(nil, &pinnedSkillGateway{}).WithAudit(audit.NewService(audit.NewPostgresStore(pg.New(pool))))
+	chat := NewService(NewPostgresStore(pool), svc, nil, executor)
+	for _, tc := range []struct{ text, source string }{
+		{"/refund order", "user"}, {"refund order", "model"},
+	} {
+		req := request
+		req.Input = tc.text
+		reply, err := chat.RunTurn(ctx, req, &captureEmitter{})
+		must(err)
+		if reply.Content != "已记录" {
+			t.Fatal("missing final answer")
+		}
+		var count int
+		must(pool.QueryRow(ctx, `SELECT count(*) FROM skill_triggers
+			WHERE workspace_id='shop' AND conversation_id=$1 AND skill_name='refund'
+			AND skill_version_id=$2 AND source=$3`, conv.ID, one.ID, tc.source).Scan(&count))
+		if count != 1 {
+			t.Fatalf("want one v1 %s record, got %d", tc.source, count)
+		}
+	}
+	// 仅在隔离测试 schema 中拒绝后续审计写入，聊天仍应正常完成。
+	_, err = pool.Exec(ctx, "ALTER TABLE skill_triggers ADD CONSTRAINT block_test_insert CHECK (false) NOT VALID")
+	must(err)
+	answer, err := chat.RunTurn(ctx, request, &captureEmitter{})
+	must(err)
+	var n int
+	must(pool.QueryRow(ctx, "SELECT count(*) FROM skill_triggers").Scan(&n))
+	if n != 2 || answer.Content != "已记录" {
+		t.Fatalf("failed audit changed conversation result: rows=%d, answer=%q", n, answer.Content)
+	}
+
+	got, err := svc.GetRuntimeSnapshot(ctx, "shop", a.ID, v2.ID)
+	must(err)
+	if got.MaxSteps != 6 {
+		t.Fatalf("v2 default max_steps = %d, want 6", got.MaxSteps)
+	}
+	if !got.AllowNetwork || len(got.Skills) != 1 || got.Skills[0].Body != "new-v2-body" {
+		t.Fatal(got)
+	}
+	encoded, err := json.Marshal(got)
+	must(err)
+	if strings.Contains(string(encoded), "new-v2-body") {
+		t.Fatal("body serialized")
+	}
+	t.Log("old conversation v1, dev v2, subscribed v2, explicit false and default true, no body in JSON")
+	other := agent.NewService(agents, nil, nil)
+	if _, err = other.GetRuntimeSnapshot(ctx, "shop", a.ID, v.ID); err == nil {
+		t.Fatal("missing resolver")
+	}
+	legacy := &domain.AgentVersion{ID: uuid.NewString(), AgentID: a.ID, SnapshotJSON: "{}"}
+	must(agents.AppendAgentVersion(ctx, "shop", legacy))
+	prev, err := other.GetRuntimeSnapshot(ctx, "shop", a.ID, legacy.ID)
+	must(err)
+	if !prev.AllowNetwork || len(prev.Skills) != 0 {
+		t.Fatal(prev)
+	}
+	// Only mutate the pinned skill in the isolated test schema.
+	for _, statement := range []string{
+		"UPDATE skill_versions SET status='draft' WHERE id=$1",
+		"UPDATE skills SET workspace_id='elsewhere' WHERE id=(SELECT skill_id FROM skill_versions WHERE id=$1)",
+		"DELETE FROM skill_versions WHERE id=$1",
+	} {
+		_, err = pool.Exec(ctx, statement, one.ID)
+		must(err)
+		if _, err = c.RunTurn(ctx, request, &captureEmitter{}); err == nil || calls != 1 {
+			t.Fatalf("unexpected execution: %s", statement)
+		}
+		if _, err := svc.GetRuntimeSnapshot(ctx, "shop", a.ID, v.ID); err == nil {
+			t.Fatal(statement)
+		}
+		_, err = pool.Exec(ctx, "UPDATE skill_versions SET status='published' WHERE id=$1", one.ID)
+		must(err)
+		_, err = pool.Exec(ctx, "UPDATE skills SET workspace_id='shop' WHERE id=$1", sk.ID)
+		must(err)
+	}
+	t.Log("legacy, no resolver, draft, other workspace, deleted version")
 }

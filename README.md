@@ -297,3 +297,53 @@ git config --local core.hooksPath .githooks
 ## 来源与许可
 
 技术参考来自 [Q1mi/kbot](https://github.com/Q1mi/kbot)。固定版本和来源说明见[第三方说明](THIRD_PARTY.md)和[基线记录](docs/reference/BASELINE.md)。项目采用[Apache-2.0](LICENSE)，保留适用的原项目来源与版权说明。
+
+## 知识库检索与 Agent 聊天
+
+1. 在两个终端分别执行 `make up` 和 `make worker`。在知识库页面新建库，填写服务端允许目录中的 Markdown 文件夹并同步。到「文档」和「摄取任务」查看处理结果。
+2. 在工具管理中注册「内部 SDK」，点击「填入知识库检索配置」。在工具试跑中输入当前空间的知识库 ID 和问题，例如 `{"kb_id":"<知识库 UUID>","query":"退款多久到账？","top_k":3}`，试跑成功后发布该版本。
+3. 创建或追加 Agent 版本时选择模型方案、已发布的检索工具和允许检索的知识库。用这个版本开始新会话，发送问题，在工具结果中查看片段正文、文档 ID 和分块 ID。已有会话继续使用创建时固定的版本。
+
+```mermaid
+flowchart LR
+    Source[Markdown 目录] --> API[知识库同步 API]
+    API --> Queue[Redis / Asynq] --> Worker[摄取 Worker]
+    Worker --> WE[Worker Embedding 缓存] --> Store[(PostgreSQL / pgvector)]
+    Chat[会话固定的 Agent 版本] --> ADK[Eino ADK]
+    ADK --> Scope[工具描述和批次权限检查] --> SDK[知识库检索 SDK]
+    Trial[工具试跑] --> Workspace[工作空间归属检查] --> SDK
+    SDK --> Retriever[全文与向量检索 / RRF]
+    Retriever --> SE[API 查询 Embedding 缓存]
+    Retriever --> Store
+```
+
+API 与 Worker 从同一份环境配置选择嵌入模型，默认 `local`，无需模型凭据。选择 `openai` 时设置 `ASTERFLOW_EMBEDDER_KIND`、`ASTERFLOW_EMBEDDER_BASE_URL`、`ASTERFLOW_EMBEDDER_API_KEY` 和 `ASTERFLOW_EMBEDDER_MODEL`。当前索引维度固定为 1536。切换模型后需用新模型重建已有文档向量，建议先在新知识库同步并验证。详见 [G10 验收记录](docs/delivery/G10-VERIFICATION.md)。
+
+同一文档在 Worker 处理期间再次修改，可以直接同步新版。Worker 写入分块时在事务中检查正文哈希，已过时的任务在任务列表中显示「已有更新版本」。
+
+## 技能发布、订阅与运行
+
+在「技能管理」新建技能草稿，编辑 YAML 声明和 Markdown 正文。发布时会检查声明引用的工具和知识库是否属于当前空间。在已发布版本的详情中选择「订阅到 Agent」，目标 Agent 的 dev 版本会绑定该技能的具体版本。也可以在 Agent 版本表单中选择技能。
+
+新建会话时选择绑定了技能的 Agent 版本。发送 `/refund 查询这笔订单能否退款` 可显式选择名为 `refund` 的技能。模型成功加载正文后，聊天页会显示技能触发事件。已有会话继续使用创建时选定的 Agent 版本。
+
+```mermaid
+flowchart TD
+    UI[React 技能管理] --> Access[Gin 身份与工作空间中间件]
+    Access --> Handler[SkillHandler]
+    Handler --> Skill[skill.Service 发布校验与订阅]
+    Handler --> Agent[agent.Service 绑定版本]
+    Skill --> References[Tool 服务与 KB 服务]
+    Skill --> Versions[(技能版本)]
+    Skill --> Subscriptions[(订阅记录)]
+    Agent --> Snapshot[(Agent 版本快照与 dev)]
+    Chat[会话固定的 Agent 版本] --> Resolve[agent.Service 恢复技能版本]
+    Snapshot --> Resolve
+    Versions --> Resolve
+    Resolve --> ADK[Eino ADK 与 Skill Middleware]
+    ADK --> Disclosure[首次发送摘要，触发后返回正文]
+    ADK --> Policy[按 Agent 和技能范围校验工具与知识库]
+    ADK --> Trigger[技能事件、触发计数与审计记录]
+```
+
+本地验收与固定 Final 的实现差异见 [G11 验收记录](docs/delivery/G11-VERIFICATION.md)。

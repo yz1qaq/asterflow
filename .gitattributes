@@ -1,0 +1,2 @@
+# Unified diff context lines can contain a leading space followed by Go indentation.
+docs/handoff/next/*.diff whitespace=-space-before-tab

@@ -1,0 +1,133 @@
+--- a/internal/runtime/engine/executor.go
++++ b/internal/runtime/engine/executor.go
+@@ -18,10 +18,16 @@
+ 	RenderByVersion(ctx context.Context, workspaceID, promptID, versionID string, vars map[string]any) (string, error)
+ }
+
++// AuditRecorder 只声明执行器在技能加载成功后需要的记录方法。
++type AuditRecorder interface {
++	RecordSkillTrigger(ctx context.Context, in domain.SkillTriggerInput)
++}
++
+ type Executor struct {
+ 	promptRenderer PromptRenderer
+ 	models         llm.Gateway
+ 	toolBuilder    VersionedToolBuilder
++	audit          AuditRecorder
+ }
+
+ const maxHistoryMessages = 10
+@@ -30,6 +36,12 @@
+
+ func NewExecutor(prompts PromptRenderer, models llm.Gateway) *Executor {
+ 	return &Executor{promptRenderer: prompts, models: models}
++}
++
++// WithAudit 在服务启动时注入审计服务，供后续每轮对话复用。
++func (e *Executor) WithAudit(recorder AuditRecorder) *Executor {
++	e.audit = recorder
++	return e
+ }
+
+ type AgentSnapshot struct {
+@@ -214,7 +226,7 @@
+ 	policy := newKBToolPolicy(toolIdentities, in.KBIDs)
+ 	policy.allowNetwork = in.AllowNetwork
+
+-	result, err := runADK(ctx, chatModel, system, messages, in, tools, policy, sendToolEvent, func(text string) error {
++	result, err := e.runADK(ctx, chatModel, system, messages, in, tools, policy, sendToolEvent, func(text string) error {
+ 		return send(EventModelDelta, ModelDelta{Content: text})
+ 	})
+ 	if err != nil {
+--- a/internal/runtime/engine/adk.go
++++ b/internal/runtime/engine/adk.go
+@@ -128,7 +128,7 @@
+
+ var errModelStart = errors.New("start model stream")
+
+-func runADK(
++func (e *Executor) runADK(
+ 	ctx context.Context, chatModel model.BaseChatModel, system string, messages []*schema.Message,
+ 	in RunInput, tools []einotool.BaseTool, policy kbToolPolicy, sendToolEvent func(EventType, any) error, onDelta func(string) error,
+ ) (*RunResult, error) {
+@@ -142,7 +142,7 @@
+
+ 	//每次run独立建立,技能回调和模型中间件共享一个batch
+ 	batch := &toolBatchGuard{policy: policy}
+-	hasSkills, err := configureSkills(ctx, config, messages, in, batch, sendToolEvent)
++	hasSkills, err := e.configureSkills(ctx, config, messages, in, batch, sendToolEvent)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+--- a/internal/runtime/engine/skills.go
++++ b/internal/runtime/engine/skills.go
+@@ -7,6 +7,7 @@
+ 	"github.com/cloudwego/eino/adk"
+ 	einoskill "github.com/cloudwego/eino/adk/middlewares/skill"
+ 	"github.com/cloudwego/eino/schema"
++	"github.com/yz1qaq/asterflow/internal/domain"
+ 	"github.com/yz1qaq/asterflow/internal/runtime/skillrunner"
+ )
+
+@@ -50,7 +51,7 @@
+ }
+
+ // 把本轮技能目录挂载到Eino Agent, 返回是否注册了skill工具
+-func configureSkills(ctx context.Context, config *adk.ChatModelAgentConfig, messages []*schema.Message,
++func (e *Executor) configureSkills(ctx context.Context, config *adk.ChatModelAgentConfig, messages []*schema.Message,
+ 	in RunInput, batch *toolBatchGuard, send func(EventType, any) error) (bool, error) {
+ 	//获取用户明确指定的技能和本轮可见的技能目录
+ 	exp, backend := skillBackendForTurn(messages, in.Skills)
+@@ -63,7 +64,7 @@
+ 	handler, err := einoskill.NewMiddleware(ctx, &einoskill.Config{
+ 		Backend:    backend,
+ 		UseChinese: true,
+-		BuildContent: func(_ context.Context, loaded einoskill.Skill, _ string) (string, error) {
++		BuildContent: func(toolCtx context.Context, loaded einoskill.Skill, _ string) (string, error) {
+ 			spec, ok := skillrunner.Find(in.Skills, loaded.Name)
+ 			if !ok {
+ 				return "", fmt.Errorf("skill %q is not part of the pinned agent version", loaded.Name)
+@@ -80,6 +81,22 @@
+ 			if err := send(EventSkillTrigger, map[string]string{"name": spec.Name}); err != nil {
+ 				return "", fmt.Errorf("%w: %w", errSkillTrigger, err)
+ 			}
++
++			// 技能已通过校验并激活，记录本轮实际加载的版本。
++			if e.audit != nil {
++				// 用户点名的技能与实际加载的技能一致时才算用户触发。
++				source := "model"
++				if exp == spec.Name {
++					source = "user"
++				}
++				e.audit.RecordSkillTrigger(toolCtx, domain.SkillTriggerInput{
++					WorkspaceID:    in.WorkspaceID,
++					ConversationID: in.ConversationID,
++					SkillVersionID: spec.VersionID,
++					SkillName:      spec.Name,
++					Source:         source,
++				})
++			}
+ 			return skillrunner.L2Message(spec), nil
+ 		},
+ 	})
+--- a/cmd/server/main.go
++++ b/cmd/server/main.go
+@@ -18,6 +18,7 @@
+ 	"github.com/yz1qaq/asterflow/internal/infrastructure/postgres"
+ 	pgstore "github.com/yz1qaq/asterflow/internal/infrastructure/postgres/sqlc"
+ 	"github.com/yz1qaq/asterflow/internal/platform/agent"
++	"github.com/yz1qaq/asterflow/internal/platform/audit"
+ 	"github.com/yz1qaq/asterflow/internal/platform/conversation"
+ 	"github.com/yz1qaq/asterflow/internal/platform/iam"
+ 	"github.com/yz1qaq/asterflow/internal/platform/kb"
+@@ -104,7 +105,9 @@
+ 	agentService := agent.NewService(agentStore, promptService, modelService)
+
+ 	gateway := llm.NewFailoverGateway(modelService, llm.NewEinoOpenAIClient())
+-	executor := engine.NewExecutor(promptService, gateway)
++	auditStore := audit.NewPostgresStore(pgstore.New(pool))
++	auditService := audit.NewService(auditStore)
++	executor := engine.NewExecutor(promptService, gateway).WithAudit(auditService)
+
+ 	conversationStore := conversation.NewPostgresStore(pool)
+ 	conversationService := conversation.NewService(conversationStore, agentService, promptService, executor)

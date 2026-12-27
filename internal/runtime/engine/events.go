@@ -19,6 +19,8 @@ const (
 	EventRunCompleted EventType = "run_completed"
 	EventRunFailed    EventType = "run_failed"
 	EventRunCancelled EventType = "run_cancelled"
+
+	EventSkillTrigger EventType = "skill_trigger"
 )
 
 // Event is one ordered execution event. Seq is assigned by the emitter and

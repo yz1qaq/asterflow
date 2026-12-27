@@ -1,0 +1,161 @@
+--- a/internal/runtime/engine/adk_test.go
++++ b/internal/runtime/engine/adk_test.go
+@@ -795,6 +795,63 @@
+ 		chunk = llm.StreamChunk{ToolCalls: g.calls[i]}
+ 	}
+ 	return &toolFixtureStream{chunks: []llm.StreamChunk{chunk, {Done: true, Model: "fixture"}}}, nil
++}
++
++type skillTriggerRecorder struct {
++	records []domain.SkillTriggerInput
++}
++
++func (r *skillTriggerRecorder) RecordSkillTrigger(_ context.Context, in domain.SkillTriggerInput) {
++	r.records = append(r.records, in)
++}
++
++func TestADKSkillTriggerAudit(t *testing.T) {
++	for _, tc := range []struct {
++		name, input, requested, wantVersion, wantSource string
++	}{
++		{"manual only", "/review order", "review", "review-v1", "user"},
++		{"explicit", "/skill refund order", "refund", "refund-v2", "user"},
++		{"automatic", "refund order", "refund", "refund-v2", "model"},
++		{"model loads another skill", "/review order", "refund", "refund-v2", "model"},
++		{"selected but not loaded", "/review order", "", "", ""},
++		{"network denied", "/track order", "track", "", ""},
++		{"hidden skill", "review order", "review", "", ""},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			var gw llm.Gateway = &skillPolicyGateway{}
++			if tc.requested != "" {
++				gw = &skillTestGateway{skill: tc.requested}
++			}
++			in := RunInput{
++				WorkspaceID: "shop", ConversationID: "chat-42", AgentVersionID: "agent-v3",
++				RuntimeConfigJSON: "{}", UserInput: tc.input,
++				Skills: []skillrunner.Spec{
++					{VersionID: "review-v1", Name: "review", Body: "check order", DisableModelInvocation: true},
++					{VersionID: "refund-v2", Name: "refund", Body: "refund order"},
++					{VersionID: "track-v1", Name: "track", Body: "track order", RequiresNetwork: true},
++				},
++			}
++			audit := &skillTriggerRecorder{}
++			executor := NewExecutor(nil, gw).WithAudit(audit)
++			_, err := executor.Run(t.Context(), in, captureEvent(func(context.Context, Event) error { return nil }))
++			if err != nil {
++				t.Fatal(err)
++			}
++			if tc.wantSource == "" {
++				if len(audit.records) != 0 {
++					t.Fatalf("unexpected audit records: %+v", audit.records)
++				}
++				return
++			}
++			want := domain.SkillTriggerInput{
++				WorkspaceID: in.WorkspaceID, ConversationID: in.ConversationID,
++				SkillVersionID: tc.wantVersion, SkillName: tc.requested, Source: tc.wantSource,
++			}
++			if len(audit.records) != 1 || audit.records[0] != want {
++				t.Fatalf("audit records = %+v, want exactly one %+v", audit.records, want)
++			}
++		})
++	}
+ }
+
+ func TestADKActiveSkillPolicy(t *testing.T) {
+--- a/internal/platform/conversation/chat_test.go
++++ b/internal/platform/conversation/chat_test.go
+@@ -18,6 +18,7 @@
+ 	"github.com/yz1qaq/asterflow/internal/domain"
+ 	pg "github.com/yz1qaq/asterflow/internal/infrastructure/postgres/sqlc"
+ 	"github.com/yz1qaq/asterflow/internal/platform/agent"
++	"github.com/yz1qaq/asterflow/internal/platform/audit"
+ 	"github.com/yz1qaq/asterflow/internal/platform/prompt"
+ 	"github.com/yz1qaq/asterflow/internal/platform/skill"
+ 	"github.com/yz1qaq/asterflow/internal/runtime/engine"
+@@ -689,6 +690,36 @@
+ 	}
+ }
+
++// 技能调用由测试模型发起，加载、审计与会话保存使用真实实现。
++type pinnedSkillGateway struct {
++	llm.Gateway
++	calls int
++}
++
++func (g *pinnedSkillGateway) Stream(_ context.Context, _, _ string, req llm.GenerateRequest) (llm.Stream, error) {
++	g.calls++
++	if g.calls%2 == 0 {
++		last := req.Messages[len(req.Messages)-1]
++		if last.Role != "tool" || !strings.Contains(last.Content, "pinned-v1-body") {
++			return nil, errors.New("expected pinned v1 skill before answering")
++		}
++		return historyReplyStream{}, nil
++	}
++	return pinnedSkillStream{}, nil
++}
++
++type pinnedSkillStream struct{}
++
++func (pinnedSkillStream) Recv(context.Context) (*llm.StreamChunk, error) {
++	idx := 0
++	return &llm.StreamChunk{Done: true, ToolCalls: []llm.ToolCall{{
++		Index: &idx, ID: uuid.NewString(), Type: "function",
++		Function: schema.FunctionCall{Name: "skill", Arguments: `{"skill":"refund"}`},
++	}}}, nil
++}
++
++func (pinnedSkillStream) Close() error { return nil }
++
+ func TestRunTurnPinnedSkills(t *testing.T) {
+ 	ctx := t.Context()
+ 	pool := newConversationTestPool(t)
+@@ -698,7 +729,7 @@
+ 			t.Fatal(err)
+ 		}
+ 	}
+-	for _, name := range []string{"000017_skills.up.sql", "000018_skill_subscription_unique.up.sql"} {
++	for _, name := range []string{"000017_skills.up.sql", "000018_skill_subscription_unique.up.sql", "000019_skill_triggers.up.sql"} {
+ 		sql, err := os.ReadFile("../../../migrations/" + name)
+ 		must(err)
+ 		_, err = pool.Exec(ctx, string(sql))
+@@ -741,6 +772,38 @@
+ 	if calls != 1 {
+ 		t.Fatal(calls)
+ 	}
++	// dev 已切到 v2，但这段会话仍然固定 v1。
++	executor := engine.NewExecutor(nil, &pinnedSkillGateway{}).WithAudit(audit.NewService(audit.NewPostgresStore(pg.New(pool))))
++	chat := NewService(NewPostgresStore(pool), svc, nil, executor)
++	for _, tc := range []struct{ text, source string }{
++		{"/refund order", "user"}, {"refund order", "model"},
++	} {
++		req := request
++		req.Input = tc.text
++		reply, err := chat.RunTurn(ctx, req, &captureEmitter{})
++		must(err)
++		if reply.Content != "已记录" {
++			t.Fatal("missing final answer")
++		}
++		var count int
++		must(pool.QueryRow(ctx, `SELECT count(*) FROM skill_triggers
++			WHERE workspace_id='shop' AND conversation_id=$1 AND skill_name='refund'
++			AND skill_version_id=$2 AND source=$3`, conv.ID, one.ID, tc.source).Scan(&count))
++		if count != 1 {
++			t.Fatalf("want one v1 %s record, got %d", tc.source, count)
++		}
++	}
++	// 仅在隔离测试 schema 中拒绝后续审计写入，聊天仍应正常完成。
++	_, err = pool.Exec(ctx, "ALTER TABLE skill_triggers ADD CONSTRAINT block_test_insert CHECK (false) NOT VALID")
++	must(err)
++	answer, err := chat.RunTurn(ctx, request, &captureEmitter{})
++	must(err)
++	var n int
++	must(pool.QueryRow(ctx, "SELECT count(*) FROM skill_triggers").Scan(&n))
++	if n != 2 || answer.Content != "已记录" {
++		t.Fatalf("failed audit changed conversation result: rows=%d, answer=%q", n, answer.Content)
++	}
++
+ 	got, err := svc.GetRuntimeSnapshot(ctx, "shop", a.ID, v2.ID)
+ 	must(err)
+ 	if got.MaxSteps != 6 {

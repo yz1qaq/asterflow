@@ -1,0 +1,101 @@
+--- a/internal/runtime/engine/tools.go
++++ b/internal/runtime/engine/tools.go
+@@ -5,12 +5,14 @@
+ 	"context"
+ 	"encoding/json"
+ 	"fmt"
++	"slices"
+ 	"strings"
+
+ 	einotool "github.com/cloudwego/eino/components/tool"
+ 	"github.com/cloudwego/eino/schema"
+ 	"github.com/eino-contrib/jsonschema"
+ 	"github.com/yz1qaq/asterflow/internal/domain"
++	"github.com/yz1qaq/asterflow/internal/runtime/skillrunner"
+ )
+
+ type VersionedToolBuilder interface {
+@@ -61,10 +63,11 @@
+ 	return tools, identities, nil
+ }
+
+-// kbToolPolicy 只保存本轮已经加载的工具和固定版本允许的知识库。
++// kbToolPolicy 在 Agent 原有范围内叠加当前技能的限制。
+ type kbToolPolicy struct {
+ 	tools    map[string]domain.ToolIdentity
+ 	agentKBs map[string]bool
++	active   *skillrunner.Spec
+ }
+
+ func newKBToolPolicy(tools map[string]domain.ToolIdentity, kbIDs []string) kbToolPolicy {
+@@ -76,6 +79,12 @@
+ }
+
+ func (p kbToolPolicy) checkCall(name, arguments string) error {
++	// 内置 skill 负责加载技能，业务工具才受 AllowedTools 限制。
++	active := p.active
++	if active != nil && name != "skill" && !slices.Contains(active.AllowedTools, name) {
++		return fmt.Errorf("tool %q not allowed by active skill %q", name, active.Name)
++	}
++
+ 	// 通过版本标记识别检索工具，工具对模型展示的名称可以自定义。
+ 	if !p.tools[name].KBScoped {
+ 		return nil
+@@ -88,6 +97,10 @@
+ 	}
+ 	if !p.agentKBs[input.KBID] {
+ 		return fmt.Errorf("knowledge base %q is not attached to the agent", input.KBID)
++	}
++	// Agent 绑定了这个知识库，当前技能也必须允许访问。
++	if active != nil && !slices.Contains(active.AllowedKBs, input.KBID) {
++		return fmt.Errorf("knowledge base %q is not allowed by active skill %q", input.KBID, active.Name)
+ 	}
+ 	return nil
+ }
+--- a/internal/runtime/engine/tool_events.go
++++ b/internal/runtime/engine/tool_events.go
+@@ -68,12 +68,20 @@
+ 	return ctx, state, nil
+ }
+
++// currentPolicy 只给本次检查使用的策略副本附上当前技能。
++func (g *toolBatchGuard) currentPolicy() kbToolPolicy {
++	policy := g.policy
++	policy.active = g.activateSkillSnapshot()
++	return policy
++}
++
+ // AfterModelRewriteState 在执行任何工具之前拿到完整的助手消息，包括流式拼接后的参数。
+ func (g *toolBatchGuard) AfterModelRewriteState(ctx context.Context, state *adk.ChatModelAgentState, _ *adk.ModelContext) (context.Context, *adk.ChatModelAgentState, error) {
+ 	if len(state.Messages) > 0 {
+ 		last := state.Messages[len(state.Messages)-1]
+ 		if last != nil && last.Role == schema.Assistant {
+-			denied := g.policy.deniedCalls(last.ToolCalls)
++			// 同一条助手消息中的调用使用同一份技能快照。
++			denied := g.currentPolicy().deniedCalls(last.ToolCalls)
+ 			g.mu.Lock()
+ 			g.denied = denied
+ 			g.mu.Unlock()
+@@ -89,8 +97,8 @@
+ 	if reason != "" {
+ 		return reason
+ 	}
+-	// 同时检查真正交给执行器的参数。
+-	if err := g.policy.checkCall(name, arguments); err != nil {
++	// 同批前面的调用可能刚激活技能，执行前重新读取。
++	if err := g.currentPolicy().checkCall(name, arguments); err != nil {
+ 		return "error: " + err.Error()
+ 	}
+ 	return ""
+--- a/internal/runtime/engine/skills.go
++++ b/internal/runtime/engine/skills.go
+@@ -61,7 +61,8 @@
+ 		config.Instruction += fmt.Sprintf("\n\n用户已显式选择 Skill %q。先调用 skill 工具加载该 Skill，再处理用户请求。", exp)
+ 	}
+ 	handler, err := einoskill.NewMiddleware(ctx, &einoskill.Config{
+-		Backend: backend,
++		Backend:    backend,
++		UseChinese: true,
+ 		BuildContent: func(_ context.Context, loaded einoskill.Skill, _ string) (string, error) {
+ 			spec, ok := skillrunner.Find(in.Skills, loaded.Name)
+ 			if !ok {

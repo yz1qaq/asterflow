@@ -1,0 +1,102 @@
+.system-console .probe-panel {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.system-console .probe-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 20px;
+}
+.system-console .probe-announcement {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.system-console .probe-announcement h3 {
+  margin: 0;
+  color: var(--ink);
+  font-size: 17px;
+  font-weight: 650;
+  line-height: 1.4;
+}
+.system-console .probe-announcement p {
+  margin: 4px 0 0;
+  color: var(--subtle-text);
+  font-size: 13px;
+}
+.system-console .probe-symbol {
+  display: grid;
+  width: 38px;
+  height: 38px;
+  flex: 0 0 38px;
+  place-items: center;
+  border-radius: 8px;
+  background: var(--probe-fill);
+  color: var(--probe-ink);
+  font-size: 21px;
+}
+.system-console [data-state="healthy"] { --probe-ink: #19704a; --probe-fill: #e7f5ed; }
+.system-console [data-state="failed"] { --probe-ink: #ae302b; --probe-fill: #fff0ee; }
+.system-console [data-state="pending"] { --probe-ink: #345dae; --probe-fill: #eaf1ff; }
+.system-console .probe-updated {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--subtle-text);
+  font-size: 12px;
+}
+.system-console .probe-updated time,
+.system-console .probe-table code,
+.system-console .probe-table td.probe-metric {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.system-console .probe-table-scroll { overflow-x: auto; }
+.system-console .probe-table {
+  width: 100%;
+  min-width: 510px;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 13px;
+}
+.system-console .probe-table th,
+.system-console .probe-table td {
+  border-top: 1px solid var(--line);
+  padding: 13px 16px;
+  vertical-align: middle;
+}
+.system-console .probe-table thead th {
+  padding-block: 8px;
+  color: var(--subtle-text);
+  background: #f8f9fb;
+  font-size: 12px;
+  font-weight: 550;
+}
+.system-console .probe-table tbody th { width: 29%; font-weight: 600; }
+.system-console .probe-table .probe-metric { text-align: right; white-space: nowrap; }
+.system-console .probe-table tr > :first-child { padding-inline-start: 20px; }
+.system-console .probe-table tr > :last-child { padding-inline-end: 20px; }
+.system-console .probe-state { color: var(--probe-ink); white-space: nowrap; }
+.system-console .probe-state::before {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-inline-end: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  vertical-align: 0.15em;
+  content: '';
+}
+.system-console .probe-error-detail {
+  display: block;
+  margin-top: 4px;
+  color: #ae302b;
+  font-size: 12px;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
