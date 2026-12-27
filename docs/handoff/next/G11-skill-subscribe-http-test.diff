@@ -1,0 +1,201 @@
+--- a/internal/api/agent_test.go
++++ b/internal/api/agent_test.go
+@@ -6,18 +6,21 @@
+ 	"io"
+ 	"net/http"
+ 	"net/http/httptest"
+ 	"os"
++	"slices"
+ 	"strings"
+ 	"testing"
+
+ 	"github.com/google/uuid"
+ 	"github.com/yz1qaq/asterflow/internal/domain"
++	pgstore "github.com/yz1qaq/asterflow/internal/infrastructure/postgres/sqlc"
+ 	"github.com/yz1qaq/asterflow/internal/platform/agent"
+ 	"github.com/yz1qaq/asterflow/internal/platform/conversation"
+ 	"github.com/yz1qaq/asterflow/internal/platform/iam"
+ 	"github.com/yz1qaq/asterflow/internal/platform/modelconfig"
+ 	"github.com/yz1qaq/asterflow/internal/platform/prompt"
++	"github.com/yz1qaq/asterflow/internal/platform/skill"
+ 	"github.com/yz1qaq/asterflow/internal/platform/tool"
+ )
+
+ func TestAgentHTTP(t *testing.T) {
+@@ -359,4 +362,176 @@
+ 		expect(persisted[0].SnapshotJSON, second.ID)
+ 		expect(persisted[1].SnapshotJSON, first.ID)
+ 	})
+ }
++
++// 仅模拟锁内发现 dev 已变化，实际并发和回滚在 Agent 存储测试中覆盖。
++type changedDevStore struct{ agent.Store }
++
++func (changedDevStore) AppendAgentVersionAndBindDev(context.Context, string, string, *domain.AgentVersion) error {
++	return agent.ErrAgentDevChanged
++}
++
++func TestSkillSubscribeHTTP(t *testing.T) {
++	ctx, pool := t.Context(), newUserHTTPTestPool(t)
++	must := func(err error) {
++		t.Helper()
++		if err != nil {
++			t.Fatal(err)
++		}
++	}
++	exec := func(sql string) {
++		t.Helper()
++		_, err := pool.Exec(ctx, sql)
++		must(err)
++	}
++	for _, name := range []string{"000009_agents", "000017_skills", "000018_skill_subscription_unique"} {
++		raw, err := os.ReadFile("../../migrations/" + name + ".up.sql")
++		must(err)
++		exec(string(raw))
++	}
++	identities := iam.NewService(iam.NewPostgresStore(pool), []byte("subscribe-http-fixture-key-at-least-32-bytes"))
++	login := func(name string) *iam.LoginResponse {
++		t.Helper()
++		req := iam.LoginRequest{Email: name + "@subscribe.test", Password: "fixture-password123"}
++		_, err := identities.CreateUser(ctx, req.Email, req.Password, name)
++		must(err)
++		session, err := identities.Login(ctx, req)
++		must(err)
++		return session
++	}
++	owner, viewer := login("owner"), login("viewer")
++	ws, err := identities.CreateWorkspaceForUser(ctx, owner.User.ID, "Shop", "", nil)
++	must(err)
++	other, err := identities.CreateWorkspaceForUser(ctx, owner.User.ID, "Other", "", nil)
++	must(err)
++	_, err = identities.UpsertWorkspaceMember(ctx, owner.User.ID, ws.ID, viewer.User.ID, iam.WorkspaceRoleViewer)
++	must(err)
++
++	skills := skill.NewService(skill.NewPostgresStore(pgstore.New(pool)), nil)
++	agents := agent.NewService(agent.NewPostgresStore(pool), nil, nil)
++	agents.ConfigureSkillResolver(skills)
++	router := NewRouter(pool, identities, nil, nil, Services{Agent: agents, Skill: skills})
++	a, initial, err := agents.CreateAgent(ctx, agent.CreateAgentRequest{WorkspaceID: ws.ID, CreatedBy: owner.User.ID, Name: "Support"})
++	must(err)
++	create := func(name string) *domain.SkillVersion {
++		t.Helper()
++		_, v, err := skills.CreateSkill(ctx, skill.CreateSkillRequest{
++			WorkspaceID: ws.ID, CreatedBy: owner.User.ID,
++			SkillMD: "---\nname: " + name + "\ndescription: example\n---\nbody",
++		})
++		must(err)
++		return v
++	}
++	order, refund := create("order"), create("refund")
++	body := func(agentID, versionID string) string {
++		return `{"agent_id":"` + agentID + `","version_id":"` + versionID + `"}`
++	}
++	post := func(token, workspace, skillID, payload string, want int) string {
++		t.Helper()
++		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/skills/"+skillID+"/subscribe", strings.NewReader(payload))
++		req.Header.Set("Authorization", "Bearer "+token)
++		req.Header.Set("X-Workspace-ID", workspace)
++		req.Header.Set("Content-Type", "application/json")
++		rec := httptest.NewRecorder()
++		router.ServeHTTP(rec, req)
++		if rec.Code != want {
++			t.Fatalf("subscribe %s: status=%d want=%d body=%s", payload, rec.Code, want, rec.Body)
++		}
++		if want == http.StatusConflict || want == http.StatusInternalServerError {
++			var failure struct {
++				Code      string `json:"code"`
++				VersionID string `json:"agent_version_id"`
++			}
++			must(json.Unmarshal(rec.Body.Bytes(), &failure))
++			if (want == 409 && failure.Code != "agent_dev_changed") ||
++				(want == 500 && failure.Code != "skill_subscription_save_failed") {
++				t.Fatalf("unexpected error response: %s", rec.Body)
++			}
++			return failure.VersionID
++		}
++		if want != http.StatusOK {
++			return ""
++		}
++		var got struct {
++			Status  string              `json:"status"`
++			Version domain.AgentVersion `json:"agent_version"`
++		}
++		must(json.Unmarshal(rec.Body.Bytes(), &got))
++		if got.Status != "subscribed" || got.Version.AgentID != a.ID || got.Version.CreatedBy != owner.User.ID {
++			t.Fatalf("subscribe response: %+v", got)
++		}
++		return got.Version.ID
++	}
++	check := func(wantSubs int, pinned ...string) string {
++		t.Helper()
++		dev, err := agents.GetEnvBinding(ctx, ws.ID, a.ID, "dev")
++		must(err)
++		versions, err := agents.ListVersions(ctx, ws.ID, a.ID)
++		must(err)
++		if len(versions) != 1+len(pinned) || versions[0].ID != dev.VersionID {
++			t.Fatalf("dev=%s, versions=%d, want %d", dev.VersionID, len(versions), 1+len(pinned))
++		}
++		var snapshot domain.AgentSnapshot
++		must(json.Unmarshal([]byte(versions[0].SnapshotJSON), &snapshot))
++		if !slices.Equal(snapshot.SkillVersionIDs, pinned) {
++			t.Fatalf("dev skills=%v, want %v", snapshot.SkillVersionIDs, pinned)
++		}
++		var total, matched int
++		must(pool.QueryRow(ctx, `
++			SELECT count(*), count(*) FILTER (WHERE s.agent_id=$1 AND s.workspace_id=$2 AND v.skill_id=s.skill_id
++				AND s.version_id::text = ANY($3::text[]))
++			FROM skill_subscriptions s JOIN skill_versions v ON v.id=s.version_id
++		`, a.ID, ws.ID, pinned[:wantSubs]).Scan(&total, &matched))
++		if total != wantSubs || matched != wantSubs {
++			t.Fatalf("subscriptions=%d, matching=%d, want %d", total, matched, wantSubs)
++		}
++		return dev.VersionID
++	}
++
++	payload := body(a.ID, order.ID)
++	post(owner.Token, ws.ID, order.SkillID, payload, 400)
++	must(skills.Publish(ctx, order.ID))
++	post(owner.Token, ws.ID, order.SkillID, "{", 400)
++	post(owner.Token, ws.ID, order.SkillID, body("bad-id", order.ID), 400)
++	post(owner.Token, ws.ID, order.SkillID, body(uuid.NewString(), order.ID), 404)
++	post(owner.Token, ws.ID, refund.SkillID, payload, 404)
++	post(owner.Token, other.ID, order.SkillID, payload, 404)
++	post(viewer.Token, ws.ID, order.SkillID, payload, 403)
++	post("", ws.ID, order.SkillID, payload, 401)
++	post(owner.Token, "", order.SkillID, payload, 400)
++	otherAgent, _, err := agents.CreateAgent(ctx, agent.CreateAgentRequest{WorkspaceID: other.ID, Name: "Other", CreatedBy: owner.User.ID})
++	must(err)
++	post(owner.Token, ws.ID, order.SkillID, body(otherAgent.ID, order.ID), 404)
++
++	conflict := agent.NewService(changedDevStore{agent.NewPostgresStore(pool)}, nil, nil)
++	conflict.ConfigureSkillResolver(skills)
++	mainRouter := router
++	router = NewRouter(pool, identities, nil, nil, Services{Agent: conflict, Skill: skills})
++	post(owner.Token, ws.ID, order.SkillID, payload, 409)
++	router = mainRouter
++	if check(0) != initial.ID {
++		t.Fatal("rejected request moved dev")
++	}
++
++	v2 := post(owner.Token, ws.ID, order.SkillID, payload, 200)
++	upper := body(strings.ToUpper(a.ID), strings.ToUpper(order.ID))
++	retry := post(owner.Token, ws.ID, strings.ToUpper(order.SkillID), upper, 200)
++	if check(1, order.ID) != v2 || retry != v2 {
++		t.Fatal("retry did not return the same dev version")
++	}
++
++	// 只让最后的订阅写入失败。重试必须补齐订阅，不能再次推进 dev。
++	must(skills.Publish(ctx, refund.ID))
++	exec("ALTER TABLE skill_subscriptions ADD CONSTRAINT reject_insert CHECK (false) NOT VALID")
++	refundBody := body(strings.ToUpper(a.ID), refund.ID)
++	partial := post(owner.Token, ws.ID, refund.SkillID, refundBody, 500)
++	v3 := check(1, order.ID, refund.ID)
++	if partial != v3 {
++		t.Fatal("partial failure did not identify committed Agent version")
++	}
++	exec("ALTER TABLE skill_subscriptions DROP CONSTRAINT reject_insert")
++	recovered := post(owner.Token, ws.ID, refund.SkillID, refundBody, 200)
++	if check(2, order.ID, refund.ID) != v3 || recovered != v3 {
++		t.Fatal("repair should reuse the dev version committed before subscription failed")
++	}
++}

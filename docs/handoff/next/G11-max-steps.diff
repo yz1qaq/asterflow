@@ -1,0 +1,78 @@
+--- a/internal/domain/agent_snapshot.go
++++ b/internal/domain/agent_snapshot.go
+@@ -16,6 +16,16 @@
+ 	SkillVersionIDs       []string         `json:"skill_version_ids,omitempty"`
+ 	AllowNetwork          bool             `json:"allow_network,omitempty"`
+ 	NetworkPolicySet      bool             `json:"network_policy_set,omitempty"`
++	MaxSteps              int              `json:"max_steps,omitempty"`
++}
++
++// EffectiveMaxSteps 统一新版本和历史快照的默认步数。
++func EffectiveMaxSteps(steps int) int {
++	if steps <= 0 {
++		// 创建时省略或旧快照缺少该字段，沿用原来的 6 步。
++		return 6
++	}
++	return steps
+ }
+
+ type PromptSelection struct {
+--- a/internal/platform/agent/service.go
++++ b/internal/platform/agent/service.go
+@@ -81,6 +81,7 @@
+ 	KBIDs                 []string                `json:"kb_ids"`
+ 	SkillVersionIDs       []string                `json:"skill_version_ids"`
+ 	AllowNetwork          *bool                   `json:"allow_network,omitempty"`
++	MaxSteps              int                     `json:"max_steps"`
+ }
+
+ type CreateAgentRequest struct {
+@@ -196,6 +197,7 @@
+ 		SkillVersionIDs:       skillVersionIDs,
+ 		AllowNetwork:          allowNetwork,
+ 		NetworkPolicySet:      true,
++		MaxSteps:              domain.EffectiveMaxSteps(in.MaxSteps),
+ 	})
+ 	if err != nil {
+ 		return "", fmt.Errorf("marshal agent snapshot: %w", err)
+--- a/internal/runtime/engine/executor.go
++++ b/internal/runtime/engine/executor.go
+@@ -53,6 +53,7 @@
+ 	UserPromptVersionID string             `json:"-"`
+ 	Skills              []skillrunner.Spec `json:"-"`
+ 	AllowNetwork        bool               `json:"-"`
++	MaxSteps            int                `json:"-"`
+ }
+
+ type RunResult struct {
+--- a/internal/platform/conversation/chat.go
++++ b/internal/platform/conversation/chat.go
+@@ -131,6 +131,7 @@
+ 		UserPromptVersionID: requestedVersion,
+ 		Skills:              snapshot.Skills,
+ 		AllowNetwork:        snapshot.AllowNetwork,
++		MaxSteps:            snapshot.MaxSteps,
+ 	}, events)
+ 	if cause := context.Cause(turnCtx); cause != nil {
+ 		return nil, cause
+--- a/internal/runtime/engine/adk.go
++++ b/internal/runtime/engine/adk.go
+@@ -13,6 +13,7 @@
+ 	einotool "github.com/cloudwego/eino/components/tool"
+ 	"github.com/cloudwego/eino/compose"
+ 	"github.com/cloudwego/eino/schema"
++	"github.com/yz1qaq/asterflow/internal/domain"
+ 	"github.com/yz1qaq/asterflow/internal/runtime/llm"
+ )
+
+@@ -136,7 +137,9 @@
+
+ 	config := &adk.ChatModelAgentConfig{
+ 		Name: "asterflow", Description: "AsterFlow conversation agent",
+-		Instruction: system, Model: chatModel, MaxIterations: 6,
++		Instruction: system, Model: chatModel,
++		// 限制本轮模型生成次数，兼容没有 max_steps 的历史快照。
++		MaxIterations: domain.EffectiveMaxSteps(in.MaxSteps),
+ 	}
+
+ 	//每次run独立建立,技能回调和模型中间件共享一个batch

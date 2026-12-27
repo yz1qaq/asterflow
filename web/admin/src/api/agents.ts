@@ -29,6 +29,7 @@ export interface AgentEnvBinding {
 
 export interface AgentVersionInput {
   system_prompt?: string
+  system_prompt_id?: string
   system_prompt_version_id?: string
   user_prompt_id?: string
   user_prompt_version_id?: string
@@ -36,7 +37,40 @@ export interface AgentVersionInput {
   model_profile_version_id?: string
   tool_ids?: string[]
   kb_ids?: string[]
+  skill_version_ids?: string[]
+  allow_network?: boolean
+  max_steps?: number
   generation_config?: Record<string, unknown>
+}
+
+export const newAgentDefaults = { allow_network: false, max_steps: 8 }
+
+// 展示和追加共用快照解析。工具按主记录 ID 重新解析，技能保留具体版本 ID。
+export function readAgentConfig(raw: string): AgentVersionInput | null {
+  try {
+    const snapshot = JSON.parse(raw)
+    if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return null
+    const ids = (value: unknown): string[] =>
+      Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : []
+    return {
+      system_prompt: snapshot.system_prompt ?? '',
+      system_prompt_id: snapshot.system_prompt_id,
+      system_prompt_version_id: snapshot.system_prompt_version_id,
+      user_prompt_id: snapshot.user_prompt_id,
+      user_prompt_version_id: snapshot.user_prompt_version_id,
+      prompt_env: snapshot.prompt_env,
+      model_profile_version_id: snapshot.model_profile_version_id,
+      generation_config: snapshot.generation_config,
+      tool_ids: ids(snapshot.tool_ids),
+      kb_ids: ids(snapshot.kb_ids),
+      skill_version_ids: ids(snapshot.skill_version_ids),
+      // 旧快照默认可联网；有标记时，Go 的 omitempty 会省略 false。
+      allow_network: snapshot.network_policy_set === true ? snapshot.allow_network === true : true,
+      max_steps: Number.isSafeInteger(snapshot.max_steps) && snapshot.max_steps > 0 ? snapshot.max_steps : 6,
+    }
+  } catch {
+    return null
+  }
 }
 
 export function canWriteAgents(role: string) {
@@ -89,6 +123,7 @@ function parseEnv(value: unknown, agentID: string): AgentEnvBinding {
 function versionBody(input: AgentVersionInput) {
   return {
     system_prompt: input.system_prompt ?? '',
+    ...(input.system_prompt_id ? { system_prompt_id: input.system_prompt_id } : {}),
     system_prompt_version_id: input.system_prompt_version_id ?? '',
     user_prompt_id: input.user_prompt_id ?? '',
     user_prompt_version_id: input.user_prompt_version_id ?? '',
@@ -96,6 +131,9 @@ function versionBody(input: AgentVersionInput) {
     model_profile_version_id: input.model_profile_version_id ?? '',
     ...(input.tool_ids?.length ? { tool_ids: input.tool_ids } : {}),
     ...(input.kb_ids?.length ? { kb_ids: input.kb_ids } : {}),
+    ...(input.skill_version_ids?.length ? { skill_version_ids: input.skill_version_ids } : {}),
+    allow_network: input.allow_network ?? newAgentDefaults.allow_network,
+    max_steps: input.max_steps ?? newAgentDefaults.max_steps,
     generation_config: input.generation_config ?? {},
   }
 }

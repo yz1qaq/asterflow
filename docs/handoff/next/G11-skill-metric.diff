@@ -1,0 +1,36 @@
+--- /dev/null
++++ b/internal/infrastructure/metrics/metrics.go
+@@ -0,0 +1,13 @@
++// Package metrics 统一定义 AsterFlow 的 Prometheus 指标。
++package metrics
++
++import (
++	"github.com/prometheus/client_golang/prometheus"
++	"github.com/prometheus/client_golang/prometheus/promauto"
++)
++
++// SkillTriggers 统计当前进程中技能进入 L2 的总次数。
++var SkillTriggers = promauto.NewCounter(prometheus.CounterOpts{
++	Name: "asterflow_skill_triggers_total",
++	Help: "Total number of skill (L2) activations.",
++})
+--- a/internal/runtime/engine/skills.go
++++ b/internal/runtime/engine/skills.go
+@@ -8,6 +8,7 @@
+ 	einoskill "github.com/cloudwego/eino/adk/middlewares/skill"
+ 	"github.com/cloudwego/eino/schema"
+ 	"github.com/yz1qaq/asterflow/internal/domain"
++	"github.com/yz1qaq/asterflow/internal/infrastructure/metrics"
+ 	"github.com/yz1qaq/asterflow/internal/runtime/skillrunner"
+ )
+
+@@ -101,6 +102,9 @@
+ 			// 激活技能，收窄后续工具调用权限。
+ 			batch.activateSkill(spec)
+
++			// 技能已经激活，即使后续事件发送或审计写入失败，也要计数。
++			metrics.SkillTriggers.Inc()
++
+ 			// 通知客户端技能已触发。
+ 			if err := send(
+ 				EventSkillTrigger,

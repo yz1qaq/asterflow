@@ -1,0 +1,160 @@
+--- a/internal/runtime/engine/adk_test.go
++++ b/internal/runtime/engine/adk_test.go
+@@ -4,6 +4,7 @@
+ 	"context"
+ 	"encoding/json"
+ 	"errors"
++	"fmt"
+ 	"io"
+ 	"net/http"
+ 	"net/http/httptest"
+@@ -12,6 +13,7 @@
+ 	"testing"
+ 	"time"
+
++	"github.com/cloudwego/eino/adk"
+ 	einotool "github.com/cloudwego/eino/components/tool"
+ 	"github.com/cloudwego/eino/compose"
+ 	"github.com/cloudwego/eino/schema"
+@@ -937,3 +939,51 @@
+ 		})
+ 	}
+ }
++
++func TestADKMaxSteps(t *testing.T) {
++	for _, tc := range []struct {
++		name                        string
++		steps, batches, generations int
++		exceeded                    bool
++	}{
++		{"one step direct answer", 1, 0, 1, false},
++		{"one step executes both tools before stopping", 1, 1, 1, true},
++		{"two steps include final answer", 2, 1, 2, false},
++		{"legacy missing field permits six", 0, 5, 6, false},
++		{"legacy missing field stops before seventh", 0, 6, 6, true},
++		{"negative uses default", -1, 6, 6, true},
++		{"explicit seventh step", 7, 6, 7, false},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
++			defer cancel()
++			gateway := &skillPolicyGateway{}
++			// 每次模型请求都返回同一批两次工具调用，最后一次请求直接作答。
++			for i := 0; i < tc.batches; i++ {
++				first, second := 0, 1
++				gateway.calls = append(gateway.calls, []llm.ToolCall{
++					{Index: &first, ID: fmt.Sprintf("order-%d", i), Type: "function", Function: schema.FunctionCall{Name: "get_order", Arguments: "{}"}},
++					{Index: &second, ID: fmt.Sprintf("stock-%d", i), Type: "function", Function: schema.FunctionCall{Name: "get_inventory", Arguments: "{}"}},
++				})
++			}
++			executor := NewExecutor(nil, gateway)
++			var executions []string
++			executor.ConfigureTools(fixtureToolBuilder(func(_ context.Context, _, name string) (einotool.InvokableTool, domain.ToolIdentity, error) {
++				return recordingBatchTool{fixtureInvokable{name: name}, &executions}, domain.ToolIdentity{}, nil
++			}))
++			in := RunInput{UserInput: "order 123", RuntimeConfigJSON: "{}", ToolVersionIDs: []string{"get_order", "get_inventory"}, MaxSteps: tc.steps}
++			result, err := executor.Run(ctx, in, captureEvent(func(context.Context, Event) error { return nil }))
++			t.Logf("steps=%d generations=%d tools=%d error=%v", tc.steps, len(gateway.requests), len(executions), err)
++			if tc.exceeded {
++				if !errors.Is(err, adk.ErrExceedMaxIterations) {
++					t.Fatalf("expected iteration limit, got %v", err)
++				}
++			} else if err != nil || result == nil || result.Content != "done" {
++				t.Fatalf("expected final answer, got %+v, %v", result, err)
++			}
++			if len(gateway.requests) != tc.generations || len(executions) != 2*tc.batches {
++				t.Fatalf("expected %d model requests and %d tools", tc.generations, 2*tc.batches)
++			}
++		})
++	}
++}
+--- a/internal/platform/agent/service_test.go
++++ b/internal/platform/agent/service_test.go
+@@ -229,3 +229,20 @@
+ 		t.Fatalf("expected tool ID and wrapped cause, got %v", err)
+ 	}
+ }
++
++func TestSnapshotMaxSteps(t *testing.T) {
++	svc := NewService(nil, nil, nil)
++	for _, tc := range []struct{ input, want int }{{0, 6}, {-1, 6}, {1, 1}, {8, 8}} {
++		raw, err := svc.buildSnapshot(t.Context(), "shop", "support", VersionInput{MaxSteps: tc.input})
++		if err != nil {
++			t.Fatal(err)
++		}
++		var snap domain.AgentSnapshot
++		if err := json.Unmarshal([]byte(raw), &snap); err != nil {
++			t.Fatal(err)
++		}
++		if snap.MaxSteps != tc.want {
++			t.Fatalf("max_steps=%d: want %d, snapshot=%s", tc.input, tc.want, raw)
++		}
++	}
++}
+--- a/internal/platform/conversation/chat_test.go
++++ b/internal/platform/conversation/chat_test.go
+@@ -715,11 +715,14 @@
+ 	svc := agent.NewService(agents, nil, nil)
+ 	svc.ConfigureSkillResolver(skills)
+ 	no := false
+-	a, v, err := svc.CreateAgent(ctx, agent.CreateAgentRequest{WorkspaceID: "shop", Name: "support", CreatedBy: "u", VersionInput: agent.VersionInput{SkillVersionIDs: []string{one.ID}, AllowNetwork: &no}})
++	a, v, err := svc.CreateAgent(ctx, agent.CreateAgentRequest{WorkspaceID: "shop", Name: "support", CreatedBy: "u", VersionInput: agent.VersionInput{SkillVersionIDs: []string{one.ID}, AllowNetwork: &no, MaxSteps: 3}})
+ 	must(err)
+ 	calls := 0
+ 	runner := chatRunnerFunc(func(ctx context.Context, in engine.RunInput, emit engine.Emitter) (*engine.RunResult, error) {
+ 		calls++
++		if in.MaxSteps != 3 {
++			t.Fatalf("pinned v1 max_steps = %d, want 3", in.MaxSteps)
++		}
+ 		if in.AgentVersionID != v.ID || in.AllowNetwork || len(in.Skills) != 1 || in.Skills[0].Body != "pinned-v1-body" || in.Skills[0].VersionID != one.ID {
+ 			t.Fatalf("wrong pinned agent %q, network %t, skills %d", in.AgentVersionID, in.AllowNetwork, len(in.Skills))
+ 		}
+@@ -740,6 +743,9 @@
+ 	}
+ 	got, err := svc.GetRuntimeSnapshot(ctx, "shop", a.ID, v2.ID)
+ 	must(err)
++	if got.MaxSteps != 6 {
++		t.Fatalf("v2 default max_steps = %d, want 6", got.MaxSteps)
++	}
+ 	if !got.AllowNetwork || len(got.Skills) != 1 || got.Skills[0].Body != "new-v2-body" {
+ 		t.Fatal(got)
+ 	}
+--- a/internal/api/agent_test.go
++++ b/internal/api/agent_test.go
+@@ -148,7 +148,7 @@
+ 		Version domain.AgentVersion `json:"version"`
+ 	}
+ 	if err := json.Unmarshal(call("POST", base, marshal(map[string]any{
+-		"name": "Support Agent", "description": "d", "template": "customer_support",
++		"name": "Support Agent", "description": "d", "template": "customer_support", "max_steps": 3,
+ 		"system_prompt_version_id": createdPrompt.Version.ID,
+ 		"prompt_env":               "dev",
+ 		"generation_config":        map[string]any{"temperature": zero},
+@@ -158,6 +158,14 @@
+ 	if created.Version.Version != 1 || created.Agent.WorkspaceID != a || created.Version.AgentID != created.Agent.ID {
+ 		t.Fatalf("created = %+v", created)
+ 	}
++	checkSteps := func(v domain.AgentVersion, want int) {
++		t.Helper()
++		var snapshot domain.AgentSnapshot
++		if err := json.Unmarshal([]byte(v.SnapshotJSON), &snapshot); err != nil || snapshot.MaxSteps != want {
++			t.Fatalf("v%d snapshot steps=%d, want %d, err=%v", v.Version, snapshot.MaxSteps, want, err)
++		}
++	}
++	checkSteps(created.Version, 3)
+ 	if !strings.Contains(created.Version.SnapshotJSON, createdPrompt.Version.ID) || !strings.Contains(created.Version.SnapshotJSON, `"temperature":0`) {
+ 		t.Fatalf("snapshot = %s", created.Version.SnapshotJSON)
+ 	}
+@@ -175,10 +183,11 @@
+
+ 	var v2 domain.AgentVersion
+ 	if err := json.Unmarshal(call("POST", base+"/"+created.Agent.ID+"/versions", marshal(map[string]any{
+-		"system_prompt": "you are concise",
++		"system_prompt": "you are concise", "max_steps": 2,
+ 	}), ownToken, a, http.StatusCreated), &v2); err != nil || v2.Version != 2 {
+ 		t.Fatalf("append = %+v, %v", v2, err)
+ 	}
++	checkSteps(v2, 2)
+ 	call("POST", base+"/"+created.Agent.ID+"/versions", marshal(map[string]any{"system_prompt": "x"}), viewerToken, a, http.StatusForbidden)
+ 	if err := json.Unmarshal(call("GET", base+"/"+created.Agent.ID+"/versions", "", viewerToken, a, http.StatusOK), &[]domain.AgentVersion{}); err != nil {
+ 		t.Fatal(err)

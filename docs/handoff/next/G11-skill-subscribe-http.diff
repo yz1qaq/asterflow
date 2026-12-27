@@ -1,0 +1,118 @@
+--- a/internal/api/v1/skill.go
++++ b/internal/api/v1/skill.go
+@@ -5,18 +5,20 @@
+ 	"net/http"
+
+ 	"github.com/gin-gonic/gin"
+ 	"github.com/yz1qaq/asterflow/internal/api/middleware"
++	"github.com/yz1qaq/asterflow/internal/platform/agent"
+ 	"github.com/yz1qaq/asterflow/internal/platform/kb"
+ 	"github.com/yz1qaq/asterflow/internal/platform/skill"
+ )
+
+ type SkillHandler struct {
+ 	service *skill.Service
+-}
+-
+-func NewSkillHandler(service *skill.Service) *SkillHandler {
+-	return &SkillHandler{service: service}
++	agents  *agent.Service
++}
++
++func NewSkillHandler(service *skill.Service, agents *agent.Service) *SkillHandler {
++	return &SkillHandler{service: service, agents: agents}
+ }
+
+ func (h *SkillHandler) CreateSkill(c *gin.Context) {
+ 	var req skill.CreateSkillRequest
+@@ -154,4 +156,71 @@
+ 			"status": "published",
+ 		})
+ 	}
+ }
++
++// Subscribe 把已发布的技能版本挂到 Agent 的 dev 版本，并保存订阅关系。
++func (h *SkillHandler) Subscribe(c *gin.Context) {
++	var req struct {
++		VersionID string `json:"version_id"`
++		AgentID   string `json:"agent_id"`
++	}
++	if err := decodeJSON(c.Writer, c.Request, &req); err != nil {
++		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
++		return
++	}
++	if h.agents == nil {
++		c.JSON(http.StatusInternalServerError, gin.H{"error": "agent service is not configured"})
++		return
++	}
++
++	// 技能 ID 来自路径，工作空间和操作者由中间件提供。
++	ctx := c.Request.Context()
++	skillID := c.Param("skill_id")
++	workspaceID := middleware.GetWorkspaceIDFromContext(ctx)
++	userID := middleware.GetUserIDFromContext(ctx)
++
++	// 订阅要求版本已发布，并且属于当前空间和路径指定的技能。
++	err := h.service.ValidateVersion(ctx, skillID, req.VersionID, workspaceID, true)
++	switch {
++	case errors.Is(err, skill.ErrSkillNotFound):
++		c.JSON(http.StatusNotFound, gin.H{"error": "skill version not found"})
++		return
++	case errors.Is(err, skill.ErrInvalidSkill):
++		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
++		return
++	case err != nil:
++		c.JSON(http.StatusInternalServerError, gin.H{"error": "validate skill version failed"})
++		return
++	}
++
++	// dev 已有该技能版本时，直接复用现有 Agent 版本。
++	version, err := h.agents.AttachSkillVersion(
++		ctx, workspaceID, req.AgentID, req.VersionID, userID,
++	)
++	if errors.Is(err, agent.ErrAgentDevChanged) {
++		c.JSON(http.StatusConflict, gin.H{
++			"code":  "agent_dev_changed",
++			"error": "agent dev version changed, refresh and retry",
++		})
++		return
++	}
++	if err != nil {
++		writeAgentError(c, err)
++		return
++	}
++
++	// 订阅表使用规范化的 Agent ID。即使复用了旧版本，也要补齐订阅记录。
++	if err := h.service.Subscribe(ctx, skillID, req.VersionID, version.AgentID); err != nil {
++		c.JSON(http.StatusInternalServerError, gin.H{
++			"code":             "skill_subscription_save_failed",
++			"error":            "skill attached but subscription could not be saved",
++			"agent_version_id": version.ID,
++		})
++		return
++	}
++
++	c.JSON(http.StatusOK, gin.H{
++		"status":        "subscribed",
++		"agent_version": version,
++	})
++}
+--- a/internal/api/router.go
++++ b/internal/api/router.go
+@@ -213,14 +213,15 @@
+ 	if len(extra) > 0 {
+ 		services = extra[0]
+ 	}
+ 	if services.Skill != nil {
+-		skillHandler := v1.NewSkillHandler(services.Skill)
++		skillHandler := v1.NewSkillHandler(services.Skill, services.Agent)
+ 		workspaceRoutes.POST("/skills", skillHandler.CreateSkill)
+ 		workspaceRoutes.GET("/skills", skillHandler.ListSkills)
+ 		workspaceRoutes.GET("/skills/:skill_id/versions", skillHandler.ListVersions)
+ 		workspaceRoutes.POST("/skills/:skill_id/versions", skillHandler.CreateVersion)
+ 		workspaceRoutes.POST("/skills/:skill_id/publish", skillHandler.Publish)
++		workspaceRoutes.POST("/skills/:skill_id/subscribe", skillHandler.Subscribe)
+ 	}
+ 	if services.KB != nil {
+ 		kbHandler := v1.NewKBHandler(services.KB)
+ 		workspaceRoutes.POST("/kbs", kbHandler.CreateKB)

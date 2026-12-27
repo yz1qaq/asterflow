@@ -49,6 +49,15 @@ func (r *Registry) BuildInvokable(target *tool.ExecutionConfig) (einotool.Invoka
 	return &executorInvokableTool{info: info, executor: built.Executor}, nil
 }
 
+func sourceRequireNetwork(sourceType string) bool {
+	switch sourceType {
+	case "rest_api", "mcp_server", "a2a":
+		return true
+	default:
+		return false
+	}
+}
+
 const KBSearchSDKName = "search_knowledge_base"
 
 func isKBScopedTool(cfg *tool.ToolConfig) bool {
@@ -81,8 +90,9 @@ func (r *Registry) BuildByVersion(
 
 	// 两个 ID 与执行器来自同一次版本配置读取。
 	return built, domain.ToolIdentity{
-		ToolID:    target.Tool.ID,
-		VersionID: target.VersionID,
-		KBScoped:  isKBScopedTool(target.Config),
+		ToolID:          target.Tool.ID,
+		VersionID:       target.VersionID,
+		KBScoped:        isKBScopedTool(target.Config),
+		RequiresNetwork: sourceRequireNetwork(target.Config.SourceType),
 	}, nil
 }

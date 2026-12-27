@@ -85,9 +85,31 @@ export async function deleteConversation(workspaceID: string, conversationID: st
   await api.delete(path(conversationID), scope(workspaceID, signal))
 }
 
+// 历史消息包含供模型继续推理的内部 skill 调用和正文。只在本批次内配对，
+// 不能根据工具名推断技能已经激活，也不能隐藏同名的普通业务工具。
+function visibleMessages(messages: ConversationMessage[]) {
+  const hidden = new Set<string>()
+  const visible: ConversationMessage[] = []
+  for (const message of messages) {
+    if (message.role !== 'tool') hidden.clear()
+    if (message.role === 'assistant' && message.tool_calls?.length) {
+      const calls = message.tool_calls.filter(call => {
+        if (call.name !== 'skill' || call.tool_id || call.tool_version_id) return true
+        hidden.add(call.provider_call_id || call.id)
+        return false
+      })
+      if (calls.length || message.content) visible.push({ ...message, tool_calls: calls })
+      continue
+    }
+    if (message.role === 'tool' && message.tool_call_id && hidden.delete(message.tool_call_id)) continue
+    visible.push(message)
+  }
+  return visible
+}
+
 export async function getConversation(workspaceID: string, conversationID: string, signal?: AbortSignal) {
   const { data } = await api.get<{ conversation?: unknown; messages?: unknown }>(path(conversationID), scope(workspaceID, signal))
   const conversation = parseConversation(data?.conversation)
   if (!Array.isArray(data?.messages)) throw new Error('会话消息响应无效')
-  return { conversation, messages: data.messages.map(parseMessage) }
+  return { conversation, messages: visibleMessages(data.messages.map(parseMessage)) }
 }

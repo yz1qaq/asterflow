@@ -25,11 +25,7 @@ type ChatTurnRequest struct {
 	UserPromptVersionID string         `json:"user_prompt_version_id"`
 }
 
-func (s *Service) RunTurn(
-	ctx context.Context,
-	req ChatTurnRequest,
-	emit engine.Emitter,
-) (_ *domain.Message, err error) {
+func (s *Service) RunTurn(ctx context.Context, req ChatTurnRequest, emit engine.Emitter) (_ *domain.Message, err error) {
 	events := &turnEmitter{next: emit}
 	defer func() {
 		if err != nil {
@@ -99,7 +95,7 @@ func (s *Service) RunTurn(
 	if s.agentsChecker == nil {
 		return nil, fmt.Errorf("agent resolver is not configured")
 	}
-	// 会话固定了版本，每一轮都按这个版本重新核对知识库。
+	// 每轮都会按会话固定的agent版本恢复知识库和技能
 	snapshot, err := s.agentsChecker.GetRuntimeSnapshot(
 		turnCtx, conv.WorkspaceID, conv.AgentID, conv.AgentVersionID,
 	)
@@ -133,6 +129,9 @@ func (s *Service) RunTurn(
 		History:             history,
 		UserPromptID:        userPromptID,
 		UserPromptVersionID: requestedVersion,
+		Skills:              snapshot.Skills,
+		AllowNetwork:        snapshot.AllowNetwork,
+		MaxSteps:            snapshot.MaxSteps,
 	}, events)
 	if cause := context.Cause(turnCtx); cause != nil {
 		return nil, cause

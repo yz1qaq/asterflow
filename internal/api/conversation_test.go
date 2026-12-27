@@ -185,12 +185,35 @@ func TestConversationHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	messageID, callID := uuid.NewString(), uuid.NewString()
-	err = store.CommitTurn(ctx, a, created.ID, token, []*domain.Message{{
-		ID: messageID, ConversationID: created.ID, Role: "assistant",
-		ToolCalls: []domain.ToolCall{{ID: callID, Args: "{}"}},
-	}}, "active", nil)
+	// 模型回放要保留技能内容，但会话详情只公开业务工具。
+	skillID, orderID := "load-skill", "read-order"
+	const private = "internal-skill-body"
+	err = store.CommitTurn(ctx, a, created.ID, token, []*domain.Message{
+		{ID: messageID, ConversationID: created.ID, Role: "assistant", ToolCalls: []domain.ToolCall{
+			{ID: uuid.NewString(), ProviderCallID: skillID, Name: "skill", Args: `{"skill":"refund"}`, Result: private},
+			{ID: callID, ProviderCallID: orderID, Name: "get_order", Args: "{}", Result: "shipped"},
+		}},
+		{ID: uuid.NewString(), ConversationID: created.ID, Role: "tool", ToolCallID: &orderID, Content: "shipped"},
+		{ID: uuid.NewString(), ConversationID: created.ID, Role: "tool", ToolCallID: &skillID, Content: private},
+	}, "active", nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, reader := range []string{memberToken, ownerToken} {
+		raw := call("GET", path, "", reader, a, http.StatusOK)
+		if err := json.Unmarshal(raw, &detail); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), private) || len(detail.Messages) != 2 ||
+			len(detail.Messages[0].ToolCalls) != 1 || detail.Messages[0].ToolCalls[0].Name != "get_order" ||
+			detail.Messages[1].Content != "shipped" {
+			t.Fatal("conversation detail must omit internal skill input and output and preserve the business tool")
+		}
+	}
+	stored, err := store.ListMessages(ctx, a, created.ID)
+	if err != nil || len(stored) != 3 || len(stored[0].ToolCalls) != 2 ||
+		stored[0].ToolCalls[0].Result != private || stored[2].Content != private {
+		t.Fatalf("model replay lost skill data: %v", err)
 	}
 	if _, _, err := store.ClaimTurn(ctx, a, created.ID, 60); err != nil {
 		t.Fatal(err)

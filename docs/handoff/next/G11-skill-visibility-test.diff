@@ -1,0 +1,55 @@
+--- a/internal/runtime/engine/adk_test.go
++++ b/internal/runtime/engine/adk_test.go
+@@ -724,3 +724,52 @@
+ 		t.Fatalf("expected to stop on trigger failure, got %v after %d requests", err, len(gw.requests))
+ 	}
+ }
++
++func TestADKActiveSkillToolVisibility(t *testing.T) {
++	// 同一 Executor 连续处理三次请求，每次都要重新从完整工具目录开始。
++	gw := &skillTestGateway{skill: "refund"}
++	executor := NewExecutor(nil, gw)
++	executor.ConfigureTools(fixtureToolBuilder(func(_ context.Context, _, id string) (einotool.InvokableTool, domain.ToolIdentity, error) {
++		names := map[string]string{"order-v1": "get_order", "stock-v1": "get_inventory"}
++		return fixtureInvokable{name: names[id]}, domain.ToolIdentity{ToolID: names[id], VersionID: id}, nil
++	}))
++	const all = "get_order,get_inventory,skill"
++	for _, tc := range []struct {
++		name            string
++		allowed         []string
++		requiresNetwork bool
++		want            string
++	}{
++		{"only bound and allowed", []string{"get_order", "unbound_tool"}, false, "get_order"},
++		{"empty allowlist", nil, false, ""},
++		{"activation denied", []string{"get_order"}, true, all},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			gw.requests = nil
++			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
++			defer cancel()
++			in := RunInput{
++				RuntimeConfigJSON: "{}", UserInput: "/refund 订单 123", ToolVersionIDs: []string{"order-v1", "stock-v1"},
++				Skills: []skillrunner.Spec{{Name: "refund", Body: "查询订单", AllowedTools: tc.allowed, RequiresNetwork: tc.requiresNetwork, DisableModelInvocation: true}},
++			}
++			_, err := executor.Run(ctx, in, captureEvent(func(_ context.Context, _ Event) error { return nil }))
++			if err != nil {
++				t.Fatal(err)
++			}
++			if len(gw.requests) != 2 {
++				t.Fatalf("requests = %d", len(gw.requests))
++			}
++			for i, want := range []string{all, tc.want} {
++				var names []string
++				for _, info := range gw.requests[i].Tools {
++					names = append(names, info.Name)
++				}
++				got := strings.Join(names, ",")
++				t.Logf("model request %d tools = %q", i+1, got)
++				if got != want {
++					t.Errorf("request %d tools = %q, want %q", i+1, got, want)
++				}
++			}
++		})
++	}
++}

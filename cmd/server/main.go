@@ -18,11 +18,13 @@ import (
 	"github.com/yz1qaq/asterflow/internal/infrastructure/postgres"
 	pgstore "github.com/yz1qaq/asterflow/internal/infrastructure/postgres/sqlc"
 	"github.com/yz1qaq/asterflow/internal/platform/agent"
+	"github.com/yz1qaq/asterflow/internal/platform/audit"
 	"github.com/yz1qaq/asterflow/internal/platform/conversation"
 	"github.com/yz1qaq/asterflow/internal/platform/iam"
 	"github.com/yz1qaq/asterflow/internal/platform/kb"
 	"github.com/yz1qaq/asterflow/internal/platform/modelconfig"
 	"github.com/yz1qaq/asterflow/internal/platform/prompt"
+	"github.com/yz1qaq/asterflow/internal/platform/skill"
 	"github.com/yz1qaq/asterflow/internal/platform/tool"
 	"github.com/yz1qaq/asterflow/internal/runtime/engine"
 	"github.com/yz1qaq/asterflow/internal/runtime/llm"
@@ -103,14 +105,16 @@ func start() error {
 	agentService := agent.NewService(agentStore, promptService, modelService)
 
 	gateway := llm.NewFailoverGateway(modelService, llm.NewEinoOpenAIClient())
-	executor := engine.NewExecutor(promptService, gateway)
+
+	auditStore := audit.NewPostgresStore(pgstore.New(pool))
+	auditService := audit.NewService(auditStore)
+	executor := engine.NewExecutor(promptService, gateway).WithAudit(auditService)
 
 	conversationStore := conversation.NewPostgresStore(pool)
 	conversationService := conversation.NewService(conversationStore, agentService, promptService, executor)
 
 	toolStore := tool.NewPostgresStore(pool)
 	toolService := tool.NewService(toolStore)
-	agentService.ConfigureToolResolver(toolService)
 
 	// 只为显式指定的主机提供私网例外。
 	endpointPolicy := tool.NewEndpointPolicy(strings.Split(cfg.ToolAllowedHosts, ","), false)
@@ -150,8 +154,14 @@ func start() error {
 	defer queueClient.Close()
 	kbService := kb.NewService(kbStore, kbIndex, queueClient)
 	kbService.ConfigureMarkdownAllowedRoots(cfg.KBMarkdownAllowedRoots)
-	agentService.ConfigureKBResolver(kbService)
+
 	toolRegistry.RegisterSDK(tooling.KBSearchSDKName, newKBSearchExecutor(kbService))
+	skillStore := skill.NewPostgresStore(pgstore.New(pool))
+	skillService := skill.NewService(skillStore, toolService).WithKBChecker(kbService)
+
+	agentService.ConfigureKBResolver(kbService)
+	agentService.ConfigureSkillResolver(skillService)
+	agentService.ConfigureToolResolver(toolService)
 
 	handler := api.NewRouter(checks, iamService, modelService, promptService, api.Services{
 		Agent:        agentService,
@@ -159,6 +169,7 @@ func start() error {
 		Tool:         toolService,
 		ToolRegistry: toolRegistry,
 		KB:           kbService,
+		Skill:        skillService,
 	})
 
 	if cfg.AutoseedAdmin {

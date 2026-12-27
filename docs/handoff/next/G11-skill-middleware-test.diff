@@ -1,0 +1,146 @@
+--- a/internal/runtime/engine/adk_test.go
++++ b/internal/runtime/engine/adk_test.go
+@@ -584,3 +584,143 @@
+ 		t.Fatal("snapshot mutated")
+ 	}
+ }
++
++type skillTestGateway struct {
++	llm.Gateway
++	skill    string
++	requests []llm.GenerateRequest
++}
++
++func (g *skillTestGateway) Stream(_ context.Context, _, _ string, req llm.GenerateRequest) (llm.Stream, error) {
++	g.requests = append(g.requests, req)
++	done := llm.StreamChunk{Done: true, Model: "fixture"}
++	switch len(g.requests) {
++	case 1:
++		index := 0
++		args, _ := json.Marshal(map[string]string{"skill": g.skill})
++		return &toolFixtureStream{chunks: []llm.StreamChunk{
++			{Content: "before skill"},
++			{ToolCalls: []llm.ToolCall{{Index: &index, ID: "call-skill", Type: "function",
++				Function: schema.FunctionCall{Name: "skill", Arguments: string(args)}}}},
++			done,
++		}}, nil
++	case 2:
++		return &toolFixtureStream{chunks: []llm.StreamChunk{{Content: "received"}, done}}, nil
++	default:
++		return nil, errors.New("unexpected extra skill call")
++	}
++}
++
++func TestADKSkillMiddleware(t *testing.T) {
++	for _, tc := range []struct {
++		name, input, requested               string
++		explicit, network, allowed, wantBody bool
++	}{
++		{"manual only", "/refund order", "refund", true, false, false, true},
++		{"automatic", "refund order", "refund", false, false, false, true},
++		{"network allowed", "refund order", "refund", false, true, true, true},
++		{"network denied", "refund order", "refund", false, true, false, false},
++		{"hidden skill", "refund order", "private", false, false, false, false},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
++			defer cancel()
++			gw := &skillTestGateway{skill: tc.requested}
++			in := RunInput{RuntimeConfigJSON: "{}", UserInput: tc.input, AllowNetwork: tc.allowed, Skills: []skillrunner.Spec{
++				{Name: "refund", Description: "handle orders", Body: "refund-v1-body", DisableModelInvocation: tc.explicit, RequiresNetwork: tc.network},
++				{Name: "private", Description: "internal-review", Body: "private-v1-body", DisableModelInvocation: true},
++			}}
++			var triggers int
++			var deltas string
++			result, err := NewExecutor(nil, gw).Run(ctx, in, captureEvent(func(_ context.Context, e Event) error {
++				if strings.Contains(string(e.Data), "-v1-body") {
++					return errors.New("skill body leaked in event")
++				}
++				switch e.Type {
++				case "skill_trigger":
++					var data struct{ Name string }
++					if err := json.Unmarshal(e.Data, &data); err != nil || data.Name != "refund" {
++						return errors.New("wrong trigger name")
++					}
++					triggers++
++				case EventToolCall, EventToolResult:
++					return errors.New("skill reported as business tool")
++				case EventModelDelta:
++					var delta ModelDelta
++					if err := json.Unmarshal(e.Data, &delta); err != nil {
++						return err
++					}
++					deltas += delta.Content
++				}
++				return nil
++			}))
++			if err != nil {
++				t.Fatal(err)
++			}
++			if len(gw.requests) != 2 || result.Content != "received" || deltas != "received" {
++				t.Fatalf("requests=%d, answer=%q, deltas=%q", len(gw.requests), result.Content, deltas)
++			}
++			first, second := gw.requests[0], gw.requests[1]
++			if len(first.Tools) != 1 || first.Tools[0].Name != "skill" || !strings.Contains(first.Tools[0].Desc, "handle orders") || strings.Contains(first.Tools[0].Desc, "internal-review") || strings.Contains(first.Tools[0].Desc+first.SystemPrompt, "-v1-body") {
++				t.Fatal("unexpected first skill catalog")
++			}
++			if strings.Contains(first.SystemPrompt, "用户已显式选择") != tc.explicit {
++				t.Fatal("unexpected selection instruction")
++			}
++			if len(second.Messages) < 3 || len(result.ToolMessages) != 2 {
++				t.Fatalf("history=%d stored=%d", len(second.Messages), len(result.ToolMessages))
++			}
++			last := second.Messages[len(second.Messages)-1]
++			if last.Role != "tool" || last.ToolCallID != "call-skill" || last.Content == "" || strings.Contains(last.Content, "private-v1-body") || result.ToolMessages[0].Role != schema.Assistant || result.ToolMessages[1].ToolCallID != last.ToolCallID || result.ToolMessages[1].Content != last.Content {
++				t.Fatalf("bad tool message %+v", last)
++			}
++			if tc.wantBody {
++				if triggers != 1 || last.Content != skillrunner.L2Message(in.Skills[0]) {
++					t.Fatalf("trigger=%d body=%q", triggers, last.Content)
++				}
++			} else if triggers != 0 || strings.Contains(last.Content, "refund-v1-body") {
++				t.Fatal("blocked skill triggered")
++			}
++		})
++	}
++}
++
++func TestADKSkillsAndBusinessTools(t *testing.T) {
++	for _, name := range []string{"get_order", "skill"} {
++		t.Run(name, func(t *testing.T) {
++			gw := &scriptedToolGateway{}
++			executor := NewExecutor(nil, gw)
++			executor.ConfigureTools(fixtureToolBuilder(func(_ context.Context, _, id string) (einotool.InvokableTool, domain.ToolIdentity, error) {
++				return fixtureInvokable{name: name, value: "ordered"}, domain.ToolIdentity{ToolID: "order", VersionID: id}, nil
++			}))
++			in := RunInput{RuntimeConfigJSON: "{}", UserInput: "order", ToolVersionIDs: []string{"order-v1"}, Skills: []skillrunner.Spec{{Name: "refund", Body: "private-v1-body"}}}
++			result, err := executor.Run(t.Context(), in, captureEvent(func(_ context.Context, e Event) error { return nil }))
++			if name == "skill" {
++				if err == nil || !strings.Contains(err.Error(), "duplicate tool name") || len(gw.requests) > 0 {
++					t.Fatalf("name collision should stop before model: %v", err)
++				}
++				return
++			}
++			if err != nil {
++				t.Fatal(err)
++			}
++			if len(gw.requests) != 2 || len(gw.requests[0].Tools) != 2 || len(result.ToolResults) != 1 || result.ToolResults[0].Output != "ordered" {
++				t.Fatalf("ordinary tool call failed: %+v", result)
++			}
++		})
++	}
++}
++
++func TestADKSkillTriggerWriteFailure(t *testing.T) {
++	gw := &skillTestGateway{skill: "refund"}
++	in := RunInput{RuntimeConfigJSON: "{}", UserInput: "order", Skills: []skillrunner.Spec{{Name: "refund", Body: "pinned"}}}
++	_, err := NewExecutor(nil, gw).Run(t.Context(), in, captureEvent(func(_ context.Context, e Event) error {
++		if e.Type == EventSkillTrigger {
++			return errors.New("disconnected client")
++		}
++		return nil
++	}))
++	if err == nil || len(gw.requests) != 1 {
++		t.Fatalf("expected to stop on trigger failure, got %v after %d requests", err, len(gw.requests))
++	}
++}

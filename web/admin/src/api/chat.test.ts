@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { getChatError, streamChat } from './chat'
+import { applyRunEvent, finishPendingTools, type RunActivity } from '@/components/ChatRunActivity'
+import { getConversation } from './conversations'
+import { api } from './client'
 import { useAuthStore } from '@/store/authStore'
 
 function sseResponse(lines: string[], status = 200) {
@@ -48,6 +51,68 @@ describe('streamChat', () => {
 
     expect(await stream.next()).toEqual({ done: true, value: undefined })
     expect(JSON.parse(fetchMock.mock.calls[0][1]?.body as string)).toEqual({ input: '', vars: {} })
+  })
+
+  it('shows a skill by event sequence without a call ID and keeps tool results in place', async () => {
+    vi.spyOn(useAuthStore, 'getState').mockReturnValue({ token: 'test-token' } as never)
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(sseResponse([
+      '{"seq":3,"type":"skill_trigger","data":{"name":"refund","body":"not displayed"}}',
+      '{"seq":4,"type":"tool_call","data":{"call_id":"3","name":"get_order","arguments":"{}"}}',
+      '{"seq":5,"type":"tool_result","data":{"call_id":"3","name":"get_order","status":"success","output":"shipped"}}',
+      '{"seq":6,"type":"model_delta","data":{"content":"answer"}}',
+    ]))
+    let items: RunActivity[] = []
+    for await (const event of streamChat('space-a', 'conv-1', '/refund', undefined, new AbortController().signal)) {
+      items = applyRunEvent(items, event)
+    }
+    expect(items).toEqual([
+      { kind: 'skill', seq: 3, name: 'refund' },
+      { kind: 'tool', id: '3', name: 'get_order', arguments: '{}', status: 'success', output: 'shipped' },
+    ])
+  })
+
+  it('ignores empty triggers and repeated frames, and cancels only unfinished tools', () => {
+    const trigger = { seq: 1, type: 'skill_trigger', data: { name: 'refund' } }
+    let items = applyRunEvent([], trigger)
+    items = applyRunEvent(items, trigger)
+    items = applyRunEvent(items, { ...trigger, seq: 2, data: { name: '  ' } })
+    items = applyRunEvent(items, { ...trigger, seq: 3 })
+    items = applyRunEvent(items, { type: 'tool_call', seq: 4, data: { call_id: 'o1', name: 'get_order' } })
+    expect(finishPendingTools(items, 'cancelled')).toEqual([
+      { kind: 'skill', seq: 1, name: 'refund' },
+      { kind: 'skill', seq: 3, name: 'refund' },
+      { kind: 'tool', id: 'o1', name: 'get_order', status: 'cancelled' },
+    ])
+  })
+
+  it('removes internal skill transcripts from history without hiding a registered tool named skill', async () => {
+    const msg = (id: string, role: string, content = '') =>
+      ({ id, role, content, conversation_id: 'c', created_at: 'now' })
+    const load = { id: 'db-id', name: 'skill', provider_call_id: 's', result: 'internal body' }
+    const order = { id: 'order-id', name: 'get_order', provider_call_id: 'o', tool_id: 'orders' }
+    const registered = { ...load, tool_version_id: 'real-version', result: 'ordinary' }
+    const history = [
+      msg('1', 'user', '/refund'),
+      { ...msg('2', 'assistant'), tool_calls: [load, order] },
+      { ...msg('3', 'tool', 'shipped'), tool_call_id: 'o' },
+      { ...msg('4', 'tool', 'internal body'), tool_call_id: 's' },
+      { ...msg('5', 'assistant'), tool_calls: [load] },
+      { ...msg('6', 'tool', 'error:skill unavailable'), tool_call_id: 's' },
+      msg('7', 'assistant', 'done'),
+      msg('8', 'user', 'continue'),
+      { ...msg('9', 'assistant'), tool_calls: [registered] },
+      { ...msg('10', 'tool', 'ordinary'), tool_call_id: 's' },
+    ]
+    vi.spyOn(api, 'get').mockResolvedValueOnce({ data: {
+      conversation: { id: 'c', workspace_id: 'w', user_id: 'u', agent_id: 'a', agent_version_id: 'v',
+        status: 'active', started_at: 'now' },
+      messages: history,
+    } })
+    const { messages } = await getConversation('w', 'c')
+    expect(messages.map(m => m.id)).toEqual(['1', '2', '3', '7', '8', '9', '10'])
+    expect(messages[1].tool_calls).toEqual([order])
+    expect(messages[5].tool_calls).toEqual([registered])
+    expect(JSON.stringify(messages)).not.toContain('internal body')
   })
 
   it('sends an explicitly selected template version', async () => {

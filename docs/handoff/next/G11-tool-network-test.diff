@@ -1,0 +1,132 @@
+--- a/internal/runtime/engine/adk_test.go
++++ b/internal/runtime/engine/adk_test.go
+@@ -5,7 +5,10 @@
+ 	"encoding/json"
+ 	"errors"
+ 	"io"
++	"net/http"
++	"net/http/httptest"
+ 	"strings"
++	"sync/atomic"
+ 	"testing"
+ 	"time"
+
+@@ -14,8 +17,10 @@
+ 	"github.com/cloudwego/eino/schema"
+ 	"github.com/eino-contrib/jsonschema"
+ 	"github.com/yz1qaq/asterflow/internal/domain"
++	"github.com/yz1qaq/asterflow/internal/platform/tool"
+ 	"github.com/yz1qaq/asterflow/internal/runtime/llm"
+ 	"github.com/yz1qaq/asterflow/internal/runtime/skillrunner"
++	"github.com/yz1qaq/asterflow/internal/runtime/tooling"
+ )
+
+ type streamingGateway struct {
+@@ -855,3 +860,80 @@
+ 		})
+ 	}
+ }
++
++type networkToolVersions map[string]*tool.ExecutionConfig
++
++func (v networkToolVersions) GetToolConfigByVersion(_ context.Context, _, versionID string) (*tool.ExecutionConfig, error) {
++	if v[versionID] == nil {
++		return nil, errors.New("unknown tool version")
++	}
++	return v[versionID], nil
++}
++
++func TestADKToolNetworkPolicy(t *testing.T) {
++	var hits, localCalls atomic.Int32
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
++		hits.Add(1)
++		_, _ = io.WriteString(w, `{"order":"123"}`)
++	}))
++	defer srv.Close()
++	reg, err := tooling.NewRegistry(tool.NewEndpointPolicy([]string{"127.0.0.1"}, false))
++	if err != nil {
++		t.Fatal(err)
++	}
++	reg.RegisterSDK("lookup", tooling.ExecutorFunc(func(context.Context, json.RawMessage) (string, error) {
++		localCalls.Add(1)
++		return "local", nil
++	}))
++	reg.ConfigureVersionLoader(networkToolVersions{
++		"order-v1":    {Tool: &domain.Tool{ID: "order", Name: "get_order", SourceType: "rest_api"}, VersionID: "order-v1", Config: &tool.ToolConfig{SourceType: "rest_api", EndpointConfig: map[string]any{"url": srv.URL}}},
++		"internal-v1": {Tool: &domain.Tool{ID: "internal", Name: "lookup", SourceType: "internal_sdk"}, VersionID: "internal-v1", Config: &tool.ToolConfig{SourceType: "internal_sdk", EndpointConfig: map[string]any{"sdk_name": "lookup"}}},
++	})
++	call := func(i int, id, name, args string) llm.ToolCall {
++		return llm.ToolCall{Index: &i, ID: id, Type: "function", Function: schema.FunctionCall{Name: name, Arguments: args}}
++	}
++	for _, tc := range []struct {
++		name         string
++		allow, skill bool
++	}{
++		{"denied without skill", false, false},
++		{"denied with allowed skill tool", false, true},
++		{"allowed with skill", true, true},
++		{"allowed without skill", true, false},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			hits.Store(0)
++			localCalls.Store(0)
++			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
++			defer cancel()
++			in := RunInput{UserInput: "order 123", RuntimeConfigJSON: "{}", AllowNetwork: tc.allow, ToolVersionIDs: []string{"order-v1", "internal-v1"}}
++			gw := &skillPolicyGateway{}
++			if tc.skill {
++				in.Skills = []skillrunner.Spec{{Name: "refund", Description: "refund policy", Body: "check order", AllowedTools: []string{"get_order", "lookup"}}}
++				gw.calls = append(gw.calls, []llm.ToolCall{call(0, "load", "skill", `{"skill":"refund"}`)})
++			}
++			// 混合批次先请求本地工具，再请求 REST，最后一批单独重试本地工具。
++			gw.calls = append(gw.calls, []llm.ToolCall{call(0, "local", "lookup", "{}"), call(1, "order", "get_order", `{"order_id":"123"}`)}, []llm.ToolCall{call(0, "retry", "lookup", "{}")})
++			executor := NewExecutor(nil, gw)
++			executor.ConfigureTools(reg)
++			out, err := executor.Run(ctx, in, captureEvent(func(context.Context, Event) error { return nil }))
++			if err != nil {
++				t.Fatal(err)
++			}
++			t.Logf("HTTP calls=%d, SDK calls=%d", hits.Load(), localCalls.Load())
++			if len(out.ToolResults) != 3 || out.ToolResults[2].CallID != "retry" || out.ToolResults[2].Status != "success" {
++				t.Fatalf("results: %+v", out.ToolResults)
++			}
++			first, second := out.ToolResults[0], out.ToolResults[1]
++			if tc.allow {
++				if hits.Load() != 1 || localCalls.Load() != 2 || first.Status != "success" || second.Status != "success" {
++					t.Fatalf("allowed calls: %+v", out.ToolResults)
++				}
++			} else {
++				if hits.Load() != 0 || localCalls.Load() != 1 || !strings.Contains(first.Error, "batch rejected") || !strings.Contains(second.Error, "requires network access") {
++					t.Fatalf("network policy missed: %+v", out.ToolResults)
++				}
++			}
++		})
++	}
++}
+--- a/internal/runtime/tooling/registry_test.go
++++ b/internal/runtime/tooling/registry_test.go
+@@ -188,3 +188,13 @@
+ 		t.Fatalf("sensitive tool was exposed to Eino: %v", err)
+ 	}
+ }
++
++func TestSourceRequiresNetwork(t *testing.T) {
++	for name, want := range map[string]bool{
++		"rest_api": true, "mcp_server": true, "a2a": true, "internal_sdk": false, "code_execution": false,
++	} {
++		if got := sourceRequiresNetwork(name); got != want {
++			t.Errorf("sourceRequiresNetwork(%q)=%t, want %t", name, got, want)
++		}
++	}
++}
+--- a/internal/api/tool_test.go
++++ b/internal/api/tool_test.go
+@@ -670,7 +670,7 @@
+ 			if err != nil {
+ 				t.Fatal(err)
+ 			}
+-			if identity != (domain.ToolIdentity{ToolID: item.ID, VersionID: tc.id}) {
++			if identity != (domain.ToolIdentity{ToolID: item.ID, VersionID: tc.id, RequiresNetwork: true}) {
+ 				t.Fatalf("wrong identity for pinned version: %+v", identity)
+ 			}
+ 			info, err := built.Info(ctx)

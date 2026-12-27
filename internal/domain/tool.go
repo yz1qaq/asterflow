@@ -16,9 +16,10 @@ type Tool struct {
 
 // ToolIdentity 是本轮实际加载的工具主记录和版本标识。
 type ToolIdentity struct {
-	ToolID    string
-	VersionID string
-	KBScoped  bool `json:"-"` // 执行时需要校验本次会话可访问的知识库。
+	ToolID          string
+	VersionID       string
+	KBScoped        bool `json:"-"` // 执行时需要校验本次会话可访问的知识库。
+	RequiresNetwork bool `json:"-"`
 }
 
 type ToolVersion struct {

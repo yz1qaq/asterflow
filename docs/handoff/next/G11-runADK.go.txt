@@ -1,0 +1,147 @@
+func runADK(
+	ctx context.Context, chatModel model.BaseChatModel, system string, messages []*schema.Message,
+	in RunInput, tools []einotool.BaseTool, policy kbToolPolicy,
+	sendToolEvent func(EventType, any) error, onDelta func(string) error,
+) (*RunResult, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	config := &adk.ChatModelAgentConfig{
+		Name: "asterflow", Description: "AsterFlow conversation agent",
+		Instruction: system, Model: chatModel, MaxIterations: 6,
+	}
+	hasSkills, err := configureSkills(ctx, config, messages, in, sendToolEvent)
+	if err != nil {
+		return nil, err
+	}
+	if _, exists := policy.tools["skill"]; hasSkills && exists {
+		return nil, fmt.Errorf("duplicate tool name %q", "skill")
+	}
+
+	// Eino 在 BeforeAgent 中追加内置工具，不能只看传入的普通工具。
+	hasTools := len(tools) > 0 || hasSkills
+	if hasTools {
+		// 沿用 Final 的顺序执行，以及补齐缺失工具结果的中间件。
+		patch, err := patchtoolcalls.New(ctx, nil)
+		if err != nil {
+			return nil, fmt.Errorf("create tool-call patch middleware: %w", err)
+		}
+		// 拒绝表只属于本次 Run，避免同时聊天的会话共享范围。
+		batch := &toolBatchGuard{policy: policy, skillEnabled: hasSkills}
+		config.Handlers = append(config.Handlers, patch, batch)
+		config.ToolsConfig = adk.ToolsConfig{ToolsNodeConfig: compose.ToolsNodeConfig{
+			Tools: tools, ExecuteSequentially: true,
+			ToolCallMiddlewares: []compose.ToolMiddleware{toolEventMiddleware(sendToolEvent, batch)},
+			UnknownToolsHandler: func(toolCtx context.Context, name, args string) (string, error) {
+				// 未知工具走 Eino 的回退路径，从上下文取原来的调用 ID。
+				callID := compose.GetToolCallID(toolCtx)
+				if err := sendToolEvent(EventToolCall, ToolCallEvent{
+					CallID: callID, Name: name, Arguments: args,
+				}); err != nil {
+					return "", err
+				}
+				// 未知工具绕过执行中间件，但仍使用同一批的拒绝原因。
+				output := fmt.Sprintf("error: tool %q is not available", name)
+				messageText := "工具不在本轮可用列表中"
+				if reason := batch.denial(callID, name, args); reason != "" {
+					output, messageText = reason, reason
+				}
+				if err := sendToolEvent(EventToolResult, ToolResultEvent{
+					CallID: callID, Name: name, Status: "error", Error: messageText,
+				}); err != nil {
+					return "", err
+				}
+				// 回退函数绕过 ADK 的工具事件包装，显式发送消息供既有入库逻辑收集。
+				message := schema.ToolMessage(output, callID, schema.WithToolName(name))
+				if err := adk.SendEvent(toolCtx, adk.EventFromMessage(message, nil, schema.Tool, name)); err != nil {
+					return "", err
+				}
+				// 返回同一条结果，由 Eino 放进下一次模型请求。
+				return output, nil
+			},
+		}}
+	}
+
+	agent, err := adk.NewChatModelAgent(ctx, config)
+	if err != nil {
+		return nil, fmt.Errorf("create Eino agent: %w", err)
+	}
+	runner := adk.NewRunner(ctx, adk.RunnerConfig{Agent: agent, EnableStreaming: true})
+	events := runner.Run(ctx, messages)
+
+	var result RunResult
+	var answerFinished bool
+	for event, ok := events.Next(); ok; event, ok = events.Next() {
+		if event == nil {
+			continue
+		}
+		if event.Err != nil {
+			return nil, event.Err
+		}
+		if event.Action != nil && event.Action.Interrupted != nil {
+			return nil, fmt.Errorf("agent interrupted")
+		}
+		if event.Output == nil || event.Output.MessageOutput == nil {
+			continue
+		}
+
+		var text strings.Builder
+		var chunks []*schema.Message
+		var hasCalls, modelFinished bool
+		err := consumeADKMessage(event.Output.MessageOutput, func(message *schema.Message) error {
+			if hasTools && message != nil {
+				chunks = append(chunks, message)
+			}
+			if message == nil || message.Role != schema.Assistant {
+				return nil
+			}
+
+			hasCalls = hasCalls || len(message.ToolCalls) > 0
+			text.WriteString(message.Content)
+			if meta := message.ResponseMeta; meta != nil && meta.Usage != nil {
+				modelFinished = true
+				result.Model, _ = message.Extra[responseModelKey].(string)
+
+				// 工具调用前后都可能请求模型，用量要逐次累加。
+				result.Usage.PromptTokens += meta.Usage.PromptTokens
+				result.Usage.CompletionTokens += meta.Usage.CompletionTokens
+				result.Usage.TotalTokens += meta.Usage.TotalTokens
+			}
+			if !hasTools && message.Content != "" {
+				return onDelta(message.Content)
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+
+		// 合并同一条消息的片段，保存工具请求和对应的结果消息。
+		if len(chunks) > 0 && (hasCalls || event.Output.MessageOutput.Role == schema.Tool) {
+			message, err := schema.ConcatMessages(chunks)
+			if err != nil {
+				return nil, fmt.Errorf("merge tool message: %w", err)
+			}
+			result.ToolMessages = append(result.ToolMessages, message)
+		}
+
+		// 模型结束这条消息且没有提出工具调用时，收下最终正文。
+		if modelFinished && !hasCalls {
+			answerFinished = true
+			result.Content = text.String()
+			if hasTools && result.Content != "" {
+				if err := onDelta(result.Content); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !answerFinished {
+		return nil, fmt.Errorf("agent completed before the model stream finished")
+	}
+	return &result, nil
+}

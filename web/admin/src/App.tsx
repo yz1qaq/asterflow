@@ -6,6 +6,7 @@ import { useAuthStore } from '@/store/authStore'
 import { NAV } from '@/nav'
 const ModelsPage = lazy(() => import('@/pages/ModelsPage').then(module => ({ default: module.ModelsPage })))
 const PromptsPage = lazy(() => import('@/pages/PromptsPage').then(module => ({ default: module.PromptsPage })))
+const SkillsPage = lazy(() => import('@/pages/SkillsPage').then(module => ({ default: module.SkillsPage })))
 const KBsPage = lazy(() => import('@/pages/KBsPage').then(module => ({ default: module.KBsPage })))
 const ToolsPage = lazy(() => import('@/pages/ToolsPage').then(module => ({ default: module.ToolsPage })))
 const AgentsPage = lazy(() => import('@/pages/AgentsPage').then(module => ({ default: module.AgentsPage })))
@@ -41,6 +42,8 @@ export default function App() {
         <Route path="/prompts" component={PromptsPage} />
         <Route path="/kbs/:kbID">{params => <KBsPage kbID={params.kbID} />}</Route>
         <Route path="/kbs"><KBsPage /></Route>
+        <Route path="/skills/:skillID">{params => <SkillsPage skillID={params.skillID} />}</Route>
+        <Route path="/skills"><SkillsPage /></Route>
         <Route path="/tools" component={ToolsPage} />
         <Route path="/agents" component={AgentsPage} />
         <Route path="/chat" component={ChatPage} />

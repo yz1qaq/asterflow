@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	einotool "github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 	"github.com/eino-contrib/jsonschema"
 	"github.com/yz1qaq/asterflow/internal/domain"
+	"github.com/yz1qaq/asterflow/internal/runtime/skillrunner"
 )
 
 type VersionedToolBuilder interface {
@@ -63,8 +65,10 @@ func (e *Executor) buildTools(
 
 // kbToolPolicy 只保存本轮已经加载的工具和固定版本允许的知识库。
 type kbToolPolicy struct {
-	tools    map[string]domain.ToolIdentity
-	agentKBs map[string]bool
+	tools        map[string]domain.ToolIdentity
+	agentKBs     map[string]bool
+	active       *skillrunner.Spec
+	allowNetwork bool
 }
 
 func newKBToolPolicy(tools map[string]domain.ToolIdentity, kbIDs []string) kbToolPolicy {
@@ -75,21 +79,48 @@ func newKBToolPolicy(tools map[string]domain.ToolIdentity, kbIDs []string) kbToo
 	return kbToolPolicy{tools: tools, agentKBs: allowed}
 }
 
+// 输入工具名称和模型生成的参数，判断当前调用是否符合权限要求。
 func (p kbToolPolicy) checkCall(name, arguments string) error {
-	// 通过版本标记识别检索工具，工具对模型展示的名称可以自定义。
-	if !p.tools[name].KBScoped {
+	active := p.active
+	if active != nil && name != "skill" && !slices.Contains(active.AllowedTools, name) {
+		return fmt.Errorf("tool %q not allowed by active skill %q", name, active.Name)
+	}
+
+	identity := p.tools[name]
+	if identity.RequiresNetwork && !p.allowNetwork {
+		return fmt.Errorf("tool %q requires network access, but the agent version does not allow it", name)
+	}
+
+	//普通工具不需要检查知识库权限
+	if !identity.KBScoped {
 		return nil
 	}
+	//从模型生成参数重提取知识库ID
 	var input struct {
 		KBID string `json:"kb_id"`
 	}
 	if err := json.Unmarshal([]byte(arguments), &input); err != nil || input.KBID == "" {
-		return fmt.Errorf("tool %q requires a valid kb_id", name)
+		return fmt.Errorf("tools %q requires a valid kb_id", name)
 	}
+
+	//第一层,检查agent 是否绑定这个知识库
 	if !p.agentKBs[input.KBID] {
 		return fmt.Errorf("knowledge base %q is not attached to the agent", input.KBID)
 	}
+
+	// 第二层，检查当前激活的技能是否允许访问这个知识库。
+	if active != nil &&
+		!slices.Contains(active.AllowedKBs, input.KBID) {
+
+		return fmt.Errorf(
+			"knowledge base %q is not allowed by active skill %q",
+			input.KBID,
+			active.Name,
+		)
+	}
+
 	return nil
+
 }
 
 func (p kbToolPolicy) deniedCalls(calls []schema.ToolCall) map[string]string {
